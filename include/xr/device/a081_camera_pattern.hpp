@@ -10,7 +10,7 @@ static_assert(sizeof(qcom_camss_exposure_pattern) == 88 &&
               offsetof(qcom_camss_exposure_pattern, anchor_sof_qtimer) == 8 &&
               offsetof(qcom_camss_exposure_pattern, steps) == 24 &&
               offsetof(qcom_camss_exposure_pattern, reserved) == 72);
-// One arm operation, anchored to a matched group of real hardware SOFs.
+// Each arm operation is anchored to a matched group of real hardware SOFs.
 // The kernel advances the schedule only on SOF IRQs. No userspace timer or
 // image sequence number decides the phase. All sensor IO stays with this owner.
 class ExposurePattern {
@@ -45,6 +45,12 @@ public:
             // brackets and exposure-start arithmetic must not pick the anchor.
             std::uint64_t earliest = UINT64_MAX, latest = 0;
             for (const auto &frame : frames) {
+                // Buffered records from the old schedule can arrive after disarm.
+                if (frame.timing.flags & QCOM_CAMSS_TIMING_PATTERN_ACTIVE) {
+                    have_previous_ = false;
+                    period_count_ = 0;
+                    return false;
+                }
                 earliest = std::min(earliest, std::uint64_t(frame.timing.sof_qtimer));
                 latest = std::max(latest, std::uint64_t(frame.timing.sof_qtimer));
             }
@@ -102,13 +108,37 @@ public:
         for (unsigned i = 0; i < 4; ++i) {
             const auto &m = frames[i].timing;
             if (!valid_pattern_exposure(m) || m.phase_anchor_sof_qtimer != anchors_[i] ||
-                m.exposure_phase != frames[0].timing.exposure_phase || m.frame_length_lines != 690)
+                m.exposure_phase != frames[0].timing.exposure_phase || m.frame_length_lines != 690) {
+                // A missed deadline latches the CSID schedule in fault. Only
+                // act on a report belonging to the schedule this owner armed.
+                for (unsigned slot = 0; slot < frames.size(); ++slot) {
+                    const auto &t = frames[slot].timing;
+                    if ((t.flags & QCOM_CAMSS_TIMING_PATTERN_ACTIVE) && t.exposure_status == -ETIME &&
+                        t.phase_anchor_sof_qtimer == anchors_[slot]) {
+                        std::cout << "stage=camera_pattern_deadline slot=" << slot
+                                  << " sof_qtimer=" << t.sof_qtimer << std::endl;
+                        disable_armed();
+                        if (armed_mask_)
+                            throw std::runtime_error("Failed to disarm camera exposure group after missed deadline");
+                        have_previous_ = false;
+                        period_count_ = 0;
+                        recovery_sof_ = t.sof_qtimer;
+                        break;
+                    }
+                }
                 return false;
+            }
             const auto expected_lines = m.exposure_phase == 2 ? phase2_lines_ : 2;
             const auto expected_gain = m.exposure_phase == 2 ? phase2_gain_ : 32;
             if (m.exposure_lines != expected_lines || m.analogue_gain != expected_gain ||
                 m.exposure_ns != std::uint64_t(expected_lines) * 928 * 1000000000ULL / 48000000)
                 return false;
+        }
+        if (recovery_sof_) {
+            std::cout << "stage=camera_pattern_recovered fault_sof_qtimer=" << recovery_sof_
+                      << " verified_sof_qtimer=" << frames[0].timing.sof_qtimer
+                      << " anchor_sof_qtimer=" << anchors_[0] << std::endl;
+            recovery_sof_ = 0;
         }
         return true;
     }
@@ -158,6 +188,7 @@ private:
     }
     bool enabled_{}, have_previous_{}, failed_{};
     unsigned armed_mask_{}, period_count_{};
+    std::uint64_t recovery_sof_{};
     std::array<std::array<std::uint32_t, 8>, 4> interval_history_{};
     std::uint32_t phase2_lines_{}, phase2_gain_{};
     std::array<std::string, 4> nodes_;

@@ -1,3 +1,9 @@
+xr-device-io (0.1.21) unstable; urgency=medium
+
+  * Reacquire synchronized camera exposure after a latched frame deadline.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 04:35:00 +0800
+
 xr-device-io (0.1.20) unstable; urgency=medium
 
   * Omit long-exposure mosaics on explicit controller worker demand.
