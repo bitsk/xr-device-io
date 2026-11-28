@@ -294,6 +294,7 @@ inline int capture_live(const CaptureCallbacks *callbacks = nullptr)
     std::atomic<bool> stop_workers{false}, worker_failed{false};
     std::atomic<bool> stop_timing_workers{false};
     std::vector<std::thread> workers;
+    device::passthrough::Demand imx_demand(callbacks != nullptr);
     std::vector<std::thread> passthrough_workers;
     std::vector<std::unique_ptr<device::passthrough::Capture>> passthrough;
     std::vector<std::thread> timing_workers;
@@ -471,15 +472,22 @@ inline int capture_live(const CaptureCallbacks *callbacks = nullptr)
             passthrough_workers.emplace_back([&, i] {
                 try {
                     auto &imx = *passthrough[i];
-                    imx.start();
+                    std::uint64_t next_check = 0;
+                    bool snapshots = false;
                     while (!stop_workers.load() && !stopped) {
-                        pollfd descriptor{imx.fd(), POLLIN, 0};
+                        const auto now = device::passthrough::monotonic_ns();
+                        if (now >= next_check) {
+                            snapshots = imx_demand.snapshots();
+                            imx.set_streaming(snapshots || imx_demand.preview());
+                            next_check = now + 100000000ULL;
+                        }
+                        pollfd descriptor{imx.streaming() ? imx.fd() : -1, POLLIN, 0};
                         const int rc = poll(&descriptor, 1, 100);
                         if (rc < 0 && errno == EINTR) continue;
                         checked(rc, "IMX poll");
                         if (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL))
                             throw std::runtime_error("IMX poll error");
-                        if (descriptor.revents & POLLIN) imx.frame(i + 4);
+                        if (descriptor.revents & POLLIN) imx.frame(i + 4, snapshots);
                     }
                 } catch (const std::exception &error) {
                     std::lock_guard<std::mutex> log(output_mutex);
@@ -527,7 +535,7 @@ inline int capture_live(const CaptureCallbacks *callbacks = nullptr)
         const bool released = imx.close();
         std::lock_guard<std::mutex> log(output_mutex);
         std::cout << "stage=passthrough_summary slot=" << i + 4 << " frames=" << imx.frames
-                  << " error_frames=" << imx.invalid << " released=" << released
+                  << " stream_starts=" << imx.starts << " error_frames=" << imx.invalid << " released=" << released
                   << " tracking_failure=0 color_calibrated=0" << std::endl;
     }
     ok = !worker_failed.load() && ok;

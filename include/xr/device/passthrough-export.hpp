@@ -40,7 +40,7 @@ public:
             if (e.inode && !lstat(e.path.c_str(), &st) && st.st_ino == e.inode) unlink(e.path.c_str());
         }
     }
-    void publish(unsigned slot, std::uint64_t sequence, std::uint64_t stamp,
+    void publish(unsigned slot, std::uint64_t generation, std::uint64_t sequence, std::uint64_t stamp,
                  const std::uint8_t *pixels, std::size_t length, unsigned stride, unsigned width, unsigned height) {
         const std::size_t payload = std::size_t(stride) * height;
         if (slot < 4 || slot > 5 || length < payload) return;
@@ -72,7 +72,7 @@ public:
             if (!e.inode || e.data == MAP_FAILED || flock(e.fd, LOCK_EX | LOCK_NB)) continue;
             std::memcpy(static_cast<std::uint8_t *>(e.data) + sizeof(SnapshotHeader), pixels, payload);
             const SnapshotHeader header{0x31505351u, 1, width, height, stride, V4L2_PIX_FMT_SRGGB10P,
-                slot, static_cast<std::uint32_t>(payload), static_cast<std::uint64_t>(getpid()), sequence, stamp, 0};
+                slot, static_cast<std::uint32_t>(payload), generation, sequence, stamp, 0};
             std::memcpy(e.data, &header, sizeof(header));
             flock(e.fd, LOCK_UN);
             break;

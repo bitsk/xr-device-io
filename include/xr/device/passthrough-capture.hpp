@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <fcntl.h>
 #include <linux/videodev2.h>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <sys/ioctl.h>
@@ -30,10 +31,37 @@ inline std::uint64_t monotonic_ns() {
     checked(clock_gettime(CLOCK_MONOTONIC, &ts), "IMX clock");
     return std::uint64_t(ts.tv_sec)*1000000000 + ts.tv_nsec;
 }
+// The runtime reader holds a shared flock on the export directory while it
+// needs stereo pixels. The preview receiver binds its socket only for viewers.
+// Both IMX workers use the same probe so they cannot mistake one another for a reader.
+class Demand {
+    int directory_ = -1;
+    std::mutex mutex_;
+    const char *preview_ = std::getenv("A081_CAMERA_PREVIEW_SOCKET");
+public:
+    explicit Demand(bool live) {
+        const char *path = std::getenv("A081_PASSTHROUGH_EXPORT_DIRECTORY");
+        if (live && path)
+            directory_ = ::open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    }
+    ~Demand() { if (directory_ >= 0) ::close(directory_); }
+    bool snapshots() {
+        if (directory_ < 0) return true; // Explicit standalone capture.
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (flock(directory_, LOCK_EX | LOCK_NB) < 0) return true;
+        checked(flock(directory_, LOCK_UN), "unlock IMX reader probe");
+        return false;
+    }
+    bool preview() const {
+        struct stat info{};
+        return preview_ && !lstat(preview_, &info) && S_ISSOCK(info.st_mode);
+    }
+};
 class Capture {
     int fd_ = -1;
     dev_t device_{};
     bool streaming_ = false;
+    std::uint64_t generation_ = 0;
     unsigned stride_ = 0, width_ = 0, height_ = 0;
     struct Mapping { void *data; std::size_t size; };
     std::vector<Mapping> maps_;
@@ -45,7 +73,8 @@ class Capture {
         return b;
     }
 public:
-    std::uint64_t frames = 0, invalid = 0;
+    std::uint64_t frames = 0, invalid = 0, starts = 0;
+    bool streaming() const { return streaming_; }
     int fd() const { return fd_; }
     dev_t device() const { return device_; }
     Capture() = default;
@@ -81,14 +110,30 @@ public:
             void *data = mmap(nullptr, plane.length, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, plane.m.mem_offset);
             if (data == MAP_FAILED) checked(-1, "mmap");
             maps_.push_back({data, plane.length});
-            checked(ioctl_retry(fd_, VIDIOC_QBUF, &b), "QBUF");
         }
     }
-    void start() {
+    void set_streaming(bool wanted) {
+        if (wanted == streaming_) return;
+        if (!wanted) {
+            auto type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+            checked(ioctl_retry(fd_, VIDIOC_STREAMOFF, &type), "STREAMOFF");
+            streaming_ = false;
+            return;
+        }
+        // STREAMOFF returns every queued buffer. Start each new streaming
+        // epoch with the same complete queue as the initial activation.
+        for (unsigned i = 0; i < maps_.size(); ++i) {
+            v4l2_plane plane{}; plane.length = maps_[i].size;
+            auto b = buffer(plane, i);
+            checked(ioctl_retry(fd_, VIDIOC_QBUF, &b), "QBUF");
+        }
         auto type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
-        checked(ioctl_retry(fd_, VIDIOC_STREAMON, &type), "STREAMON"); streaming_ = true;
+        checked(ioctl_retry(fd_, VIDIOC_STREAMON, &type), "STREAMON");
+        streaming_ = true;
+        generation_ = monotonic_ns(); // V4L2 sequence may restart at zero after STREAMOFF.
+        ++starts;
     }
-    void frame(unsigned slot) {
+    void frame(unsigned slot, bool snapshots) {
         v4l2_plane plane{}; auto b = buffer(plane);
         if (ioctl_retry(fd_, VIDIOC_DQBUF, &b) < 0) { if (errno == EAGAIN) return; checked(-1, "DQBUF"); }
         const auto stamp = monotonic_ns();
@@ -100,7 +145,7 @@ public:
             ++frames;
             tap_.rggb10(slot, b.sequence, stamp, static_cast<const std::uint8_t *>(map.data)+plane.data_offset,
                         plane.bytesused-plane.data_offset, stride_, width_, height_);
-            export_.publish(slot, b.sequence, stamp, static_cast<const std::uint8_t *>(map.data)+plane.data_offset,
+            if (snapshots) export_.publish(slot, generation_, b.sequence, stamp, static_cast<const std::uint8_t *>(map.data)+plane.data_offset,
                             plane.bytesused-plane.data_offset, stride_, width_, height_);
         } else { ++invalid; }
         // Nonblocking tap copies/sends before ownership goes back to DMA.
