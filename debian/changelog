@@ -1,3 +1,9 @@
+xr-device-io (0.1.16) unstable; urgency=medium
+
+  * Move owned stereo buffers into camera RPC arguments.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 00:02:57 +0800
+
 xr-device-io (0.1.15) unstable; urgency=medium
 
   * Let active sensor notification RPCs finish before stopping the two DSP

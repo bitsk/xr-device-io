@@ -137,8 +137,8 @@ Invocation qvr_set_ring_layout(RingId id, const RingDescriptor &desc);
 Invocation qvr_set_camera_buffers(const std::vector<std::int32_t> &fds,
                                   const std::vector<std::uint32_t> &sizes);
 Invocation qvr_camera_frame(std::uint32_t width, std::uint32_t height,
-                            std::uint64_t time_ns, const Bytes &primary,
-                            const Bytes &secondary, const std::vector<CameraId64> &ids,
+                            std::uint64_t time_ns, Bytes primary,
+                            Bytes secondary, const std::vector<CameraId64> &ids,
                             std::int32_t frame_number, std::int32_t aux_frame_number);
 Invocation qvr_tracking_mode(std::uint32_t dsp_mode); // positional=1; rotational=0; mag=2.
 Invocation qvr_stop_imu_pose();

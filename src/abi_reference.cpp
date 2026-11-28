@@ -4,6 +4,7 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace a081::head {
 namespace {
@@ -173,17 +174,24 @@ Invocation qvr_set_camera_buffers(const std::vector<std::int32_t> &fds,
 }
 
 Invocation qvr_camera_frame(std::uint32_t width, std::uint32_t height,
-                            std::uint64_t time_ns, const Bytes &primary,
-                            const Bytes &secondary, const std::vector<CameraId64> &ids,
+                            std::uint64_t time_ns, Bytes primary,
+                            Bytes secondary, const std::vector<CameraId64> &ids,
                             std::int32_t frame_number, std::int32_t aux_frame_number)
 {
-    Invocation call{qvr_method::camera_frame, {Bytes(40), primary, secondary, records(ids)}, {}};
+    const auto primary_size = size32(primary.size());
+    const auto secondary_size = size32(secondary.size());
+    Invocation call{qvr_method::camera_frame, {}, {}};
+    call.inputs.reserve(4);
+    call.inputs.emplace_back(40);
+    call.inputs.push_back(std::move(primary));
+    call.inputs.push_back(std::move(secondary));
+    call.inputs.push_back(records(ids));
     auto &p = call.inputs[0];
     u32(p, 0, width);
     u32(p, 4, height);
     u64(p, 8, time_ns);
-    u32(p, 16, size32(primary.size()));
-    u32(p, 20, size32(secondary.size()));
+    u32(p, 16, primary_size);
+    u32(p, 20, secondary_size);
     u32(p, 24, size32(ids.size()));
     u32(p, 28, static_cast<std::uint32_t>(frame_number));
     u32(p, 32, static_cast<std::uint32_t>(aux_frame_number));
