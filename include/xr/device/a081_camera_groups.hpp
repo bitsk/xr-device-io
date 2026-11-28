@@ -3,6 +3,8 @@
 #include <xr/device/a081_camera_metadata.hpp>
 #include <xr/device/a081_camera_pattern.hpp>
 #include <array>
+#include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <functional>
 
@@ -58,10 +60,18 @@ public:
             // head RPC queue can discard it. push() serializes this callback.
             if (ready_callback_) ready_callback_(group);
             ready_.push_back(std::move(group)); ++prepared_;
+            available_.notify_one();
             // Bound latency and memory if original RPC processing is slower
             // than the camera. Report these actual drops; never replay them.
             if (ready_.size() > 2) { ready_.pop_front(); ++backpressure_drop_; }
         }
+    }
+    // A bounded wait also lets the caller observe capture termination when
+    // the camera stops before publishing another complete group.
+    bool wait_for_group(std::chrono::milliseconds timeout)
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return available_.wait_for(lock, timeout, [this] { return !ready_.empty(); });
     }
     bool take(std::uint64_t latest_imu_ns, FrameGroup &out)
     {
@@ -83,6 +93,7 @@ public:
 private:
     ExposurePattern pattern_;
     std::mutex mutex_;
+    std::condition_variable available_;
     std::array<std::deque<TimedFrame>, 4> pending_;
     std::deque<FrameGroup> ready_;
     std::function<void(const FrameGroup &)> ready_callback_;

@@ -1,6 +1,7 @@
 xr-device-io (0.1.16) unstable; urgency=medium
 
   * Move owned stereo buffers into camera RPC arguments.
+  * Notify the camera submitter when a verified group is queued.
 
  -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 00:02:57 +0800
 
