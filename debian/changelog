@@ -1,3 +1,9 @@
+xr-device-io (0.1.17) unstable; urgency=medium
+
+  * Write paired camera rows directly to sealed controller and hand frame descriptors.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 00:19:16 +0800
+
 xr-device-io (0.1.16) unstable; urgency=medium
 
   * Move owned stereo buffers into camera RPC arguments.

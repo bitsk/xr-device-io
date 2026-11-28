@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 namespace a081::stock::controller {
@@ -134,10 +135,8 @@ public:
             }
         }
         if (!have_pose) ++missing_pose_;
-        head::Bytes tracking, ctrl;
-        if (!camera::side_by_side(group.frames[0].image.y8, group.frames[1].image.y8, tracking) ||
-            !camera::side_by_side(group.frames[2].image.y8, group.frames[3].image.y8, ctrl)) {
-            ++dropped_; return;
+        for (const auto &frame : group.frames) {
+            if (frame.image.y8.size() != camera::image_bytes) { ++dropped_; return; }
         }
         std::uint64_t bracket = 0;
         for (const auto &f : group.frames) bracket = std::max(bracket, std::uint64_t(f.timing.clock_bracket_ns));
@@ -168,13 +167,14 @@ public:
             std::copy(head_pose.position.begin(),head_pose.position.end(), packet.hmd_position);
             std::copy(head_pose.orientation_xyzw.begin(),head_pose.orientation_xyzw.end(), packet.hmd_orientation_xyzw);
         }
-        packet.mosaic_bytes[0] = tracking.size(); packet.mosaic_bytes[1] = ctrl.size();
-        packet.mosaic_offsets[1] = tracking.size();
+        packet.mosaic_bytes[0] = packet.mosaic_bytes[1] = 2 * camera::image_bytes;
+        packet.mosaic_offsets[1] = packet.mosaic_bytes[0];
         // Zero hand state delegates to helper's fresh checksum-verified radio
         // state. It is not an assertion that either physical hand is enabled.
         const int memory = static_cast<int>(syscall(SYS_memfd_create, "a081-real-controller-frame", MFD_CLOEXEC | MFD_ALLOW_SEALING));
         if (memory < 0) { ++dropped_; return; }
-        bool ok = write_all(memory, tracking) && write_all(memory, ctrl) &&
+        bool ok = write_pair(memory, group.frames[0], group.frames[1]) &&
+                  write_pair(memory, group.frames[2], group.frames[3]) &&
                   fcntl(memory, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL) == 0;
         if (ok) {
             iovec iov{&packet, sizeof(packet)};
@@ -212,14 +212,31 @@ private:
         timespec t{}; if (clock_gettime(CLOCK_MONOTONIC, &t)) return 0;
         return std::uint64_t(t.tv_sec) * 1000000000ULL + t.tv_nsec;
     }
-    static bool write_all(int fd, const head::Bytes &bytes)
+    // Scatter/gather copies the original Y8 rows directly into the sealed
+    // memfd in SDK order: left row, right row, for each scanline.
+    static bool write_pair(int fd, const camera::TimedFrame &left, const camera::TimedFrame &right)
     {
-        std::size_t offset = 0;
-        while (offset < bytes.size()) {
-            const auto n = write(fd, bytes.data() + offset, bytes.size() - offset);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) return false;
-            offset += static_cast<std::size_t>(n);
+        std::array<iovec, 2 * camera::height> rows;
+        for (unsigned y = 0; y < camera::height; ++y) {
+            const auto offset = y * camera::width;
+            rows[2 * y] = {const_cast<std::uint8_t *>(left.image.y8.data() + offset), camera::width};
+            rows[2 * y + 1] = {const_cast<std::uint8_t *>(right.image.y8.data() + offset), camera::width};
+        }
+        auto *row = rows.data();
+        auto *end = row + rows.size();
+        while (row != end) {
+            const auto written = writev(fd, row, static_cast<int>(end - row));
+            if (written < 0 && errno == EINTR) continue;
+            if (written <= 0) return false;
+            auto used = static_cast<std::size_t>(written);
+            while (row != end && used >= row->iov_len) {
+                used -= row->iov_len;
+                ++row;
+            }
+            if (used) {
+                row->iov_base = static_cast<std::uint8_t *>(row->iov_base) + used;
+                row->iov_len -= used;
+            }
         }
         return true;
     }
