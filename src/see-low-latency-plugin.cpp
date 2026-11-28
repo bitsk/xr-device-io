@@ -2,6 +2,7 @@
 #include <xr/device/see_low_latency.hpp>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -9,6 +10,7 @@
 #include <fcntl.h>
 #include <mutex>
 #include <fstream>
+#include <future>
 #include <string>
 #include <poll.h>
 #include <pthread.h>
@@ -18,7 +20,6 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/timex.h>
-#include <thread>
 #include <time.h>
 #include <unistd.h>
 extern "C" {
@@ -205,8 +206,8 @@ int run() {
     }
     std::atomic<bool> stopping{!ok || requested_stop || interrupted}, failed{false}, disconnected{false};
     std::mutex output;
-    std::thread workers[2];
-    if(ok && !requested_stop && !interrupted) for(unsigned i=0;i<2;++i) workers[i]=std::thread([&,i] {
+    std::future<void> workers[2];
+    if(ok && !requested_stop && !interrupted) for(unsigned i=0;i<2;++i) workers[i]=std::async(std::launch::async, [&,i] {
         std::uint64_t last=0,last_raw=0,max_age=0,max_uncertainty=0;
         ClockAnchor previous=initial;
         bool first=true;
@@ -288,6 +289,16 @@ int run() {
 
     }
     stopping=true;
+    // Each live channel wakes on its next sensor notification. Let outstanding
+    // poll RPCs return before stopping either channel in the same DSP process.
+    // A stalled channel still needs the stop RPC to unblock its worker.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+    unsigned pending = 0;
+    for (auto &worker : workers) {
+        if (worker.valid() && worker.wait_until(deadline) != std::future_status::ready)
+            ++pending;
+    }
+    std::fprintf(stderr, "stage=see_stop pending_poll_workers=%u\n", pending);
     bool stopped=true;
     for(unsigned i=0;i<2;++i) {
         std::fprintf(stderr,"stage=see_stop_begin boottime_ns=%llu kind=%u\n",(unsigned long long)now(),i);
@@ -300,7 +311,7 @@ int run() {
         // session without destroying mappings underneath an outstanding RPC.
         std::_Exit(1);
     }
-    for(auto &worker:workers) if(worker.joinable()) worker.join();
+    for(auto &worker:workers) if(worker.valid()) worker.get();
     std::fprintf(stderr,"stage=see_workers_joined boottime_ns=%llu\n",(unsigned long long)now());
     for(unsigned i=0;i<2;++i) {
         std::fprintf(stderr,"stage=see_deinit_begin boottime_ns=%llu kind=%u\n",(unsigned long long)now(),i);

@@ -1,3 +1,10 @@
+xr-device-io (0.1.15) unstable; urgency=medium
+
+  * Let active sensor notification RPCs finish before stopping the two DSP
+    channels during headset session teardown.
+
+ -- bits <bigbits@hackx.cc>  Sat, 28 Nov 2026 21:57:15 +0800
+
 xr-device-io (0.1.14) unstable; urgency=medium
 
   * Skip stale SEE ring payloads before stable-copy checks.
