@@ -1,3 +1,9 @@
+xr-device-io (0.1.20) unstable; urgency=medium
+
+  * Omit long-exposure mosaics on explicit controller worker demand.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 02:55:45 +0800
+
 xr-device-io (0.1.19) unstable; urgency=medium
 
   * Unpack packed tracking camera rows in 64-pixel groups on AArch64.

@@ -7,14 +7,18 @@
  * capture/radio owner may connect. Pixels are real Y8 camera mosaics in one
  * sealed memfd passed with SCM_RIGHTS; neither process sends pointers. */
 #define A081_CONTROLLER_INPUT_MAGIC UINT32_C(0x43494e41)
-#define A081_CONTROLLER_INPUT_VERSION 3u
-#define A081_CONTROLLER_INPUT_ABI_DESCRIPTOR "A081_CONTROLLER_INPUT_ABI:v3:radio88:frame216:timestamp80"
+#define A081_CONTROLLER_INPUT_VERSION 4u
+#define A081_CONTROLLER_INPUT_ABI_DESCRIPTOR "A081_CONTROLLER_INPUT_ABI:v4:radio88:frame216:timestamp80:omit_long32"
 /* Retained in each producer/worker ELF so packaging can reject mixed ABIs. */
 #if defined(__GNUC__)
 __attribute__((used)) static const char a081_controller_input_abi_descriptor[] = A081_CONTROLLER_INPUT_ABI_DESCRIPTOR;
 #endif
 enum { A081_CONTROLLER_INPUT_RADIO = 1, A081_CONTROLLER_INPUT_FRAME = 2,
-       A081_CONTROLLER_OUTPUT_TIMESTAMP_REQUEST = 3 };
+       A081_CONTROLLER_OUTPUT_TIMESTAMP_REQUEST = 3,
+       /* Header-only, worker -> camera client, once per connection. Following
+        * phase 2 frames may have zero mosaic sizes/offsets and no SCM_RIGHTS.
+        * All head-pose and exposure metadata is still delivered. */
+       A081_CONTROLLER_OUTPUT_OMIT_LONG_MOSAICS = 4 };
 enum {
     A081_CONTROLLER_FRAME_REAL_QCFT_PAIR = 1,
     A081_CONTROLLER_FRAME_STOCK_CAMERA_ORDER = 2,

@@ -72,7 +72,7 @@ public:
         if (fd_ >= 0) ::close(fd_);
         if (!path_.empty())
             std::cout << "stage=controller_frame_export_summary sent=" << sent_
-                      << " missing_pose=" << missing_pose_ << " dropped=" << dropped_
+                      << " metadata_only=" << metadata_only_sent_ << " missing_pose=" << missing_pose_ << " dropped=" << dropped_
                       << " optical_phase_verified=0" << std::endl;
     }
     // Bind before capture starts; clear only after capture and main frame
@@ -167,25 +167,14 @@ public:
             std::copy(head_pose.position.begin(),head_pose.position.end(), packet.hmd_position);
             std::copy(head_pose.orientation_xyzw.begin(),head_pose.orientation_xyzw.end(), packet.hmd_orientation_xyzw);
         }
-        packet.mosaic_bytes[0] = packet.mosaic_bytes[1] = 2 * camera::image_bytes;
-        packet.mosaic_offsets[1] = packet.mosaic_bytes[0];
-        // Zero hand state delegates to helper's fresh checksum-verified radio
-        // state. It is not an assertion that either physical hand is enabled.
-        const int memory = static_cast<int>(syscall(SYS_memfd_create, "a081-real-controller-frame", MFD_CLOEXEC | MFD_ALLOW_SEALING));
-        if (memory < 0) { ++dropped_; return; }
-        bool ok = write_pair(memory, group.frames[0], group.frames[1]) &&
-                  write_pair(memory, group.frames[2], group.frames[3]) &&
-                  fcntl(memory, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL) == 0;
-        if (ok) {
-            iovec iov{&packet, sizeof(packet)};
-            alignas(cmsghdr) char control[CMSG_SPACE(sizeof(memory))]{};
-            msghdr msg{}; msg.msg_iov = &iov; msg.msg_iovlen = 1;
-            msg.msg_control = control; msg.msg_controllen = sizeof(control);
-            auto *c = CMSG_FIRSTHDR(&msg); c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS;
-            c->cmsg_len = CMSG_LEN(sizeof(memory)); std::memcpy(CMSG_DATA(c), &memory, sizeof(memory));
-            ok = sendmsg(fd_, &msg, MSG_DONTWAIT | MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof(packet));
+        const bool metadata_only = !hand_observer_ && meta.exposure_phase == 2 && omit_long_mosaics();
+        bool ok;
+        if (metadata_only) {
+            ok = send(fd_, &packet, sizeof(packet), MSG_DONTWAIT | MSG_NOSIGNAL) == sizeof(packet);
+            if (ok) ++metadata_only_sent_;
+        } else {
+            ok = send_pixels(packet, group);
         }
-        ::close(memory);
         if (ok) {
             ++sent_;
             if (sent_ == 1 || sent_ % 100 == 0)
@@ -207,6 +196,38 @@ public:
         else { ++dropped_; ::close(fd_); fd_ = -1; }
     }
 private:
+    bool send_pixels(a081_controller_frame_input &packet, const camera::FrameGroup &group)
+    {
+        packet.mosaic_bytes[0] = packet.mosaic_bytes[1] = 2 * camera::image_bytes;
+        packet.mosaic_offsets[1] = packet.mosaic_bytes[0];
+        const int memory = static_cast<int>(syscall(SYS_memfd_create, "a081-real-controller-frame", MFD_CLOEXEC | MFD_ALLOW_SEALING));
+        if (memory < 0) return false;
+        bool ok = write_pair(memory, group.frames[0], group.frames[1]) &&
+                  write_pair(memory, group.frames[2], group.frames[3]) &&
+                  fcntl(memory, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL) == 0;
+        if (ok) {
+            iovec iov{&packet, sizeof(packet)};
+            alignas(cmsghdr) char control[CMSG_SPACE(sizeof(memory))]{};
+            msghdr msg{}; msg.msg_iov = &iov; msg.msg_iovlen = 1;
+            msg.msg_control = control; msg.msg_controllen = sizeof(control);
+            auto *c = CMSG_FIRSTHDR(&msg); c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS;
+            c->cmsg_len = CMSG_LEN(sizeof(memory)); std::memcpy(CMSG_DATA(c), &memory, sizeof(memory));
+            ok = sendmsg(fd_, &msg, MSG_DONTWAIT | MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof(packet));
+        }
+        ::close(memory);
+        return ok;
+    }
+    bool omit_long_mosaics()
+    {
+        if (!omit_long_mosaics_) {
+            a081_controller_input_header request{};
+            const auto n = recv(fd_, &request, sizeof(request), MSG_DONTWAIT | MSG_TRUNC);
+            omit_long_mosaics_ = n == sizeof(request) && request.magic == A081_CONTROLLER_INPUT_MAGIC &&
+                request.version == A081_CONTROLLER_INPUT_VERSION && request.bytes == sizeof(request) &&
+                request.type == A081_CONTROLLER_OUTPUT_OMIT_LONG_MOSAICS;
+        }
+        return omit_long_mosaics_;
+    }
     static std::uint64_t monotonic_ns()
     {
         timespec t{}; if (clock_gettime(CLOCK_MONOTONIC, &t)) return 0;
@@ -253,9 +274,11 @@ private:
             getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &n) || n != sizeof(cred) || cred.uid != 0) {
             ::close(fd); return false;
         }
-        fd_ = fd; return true;
+        fd_ = fd; omit_long_mosaics_ = false; return true;
     }
     bool hand_observer_ = false;
+    bool omit_long_mosaics_ = false;
+    std::uint64_t metadata_only_sent_{};
     std::uint64_t fixed_hand_exposure_ns_{};
     std::string path_;
     NativeHistoryQuery history_query_;
