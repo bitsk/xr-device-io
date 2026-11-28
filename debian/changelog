@@ -1,3 +1,9 @@
+xr-device-io (0.1.19) unstable; urgency=medium
+
+  * Unpack packed tracking camera rows in 64-pixel groups on AArch64.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 02:33:53 +0800
+
 xr-device-io (0.1.18) unstable; urgency=medium
 
   * Stream the two color cameras on reader or preview demand.

@@ -5,6 +5,9 @@
 #include <cstdint>
 #include <cstring>
 #include <linux/videodev2.h>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 namespace a081::stock::camera {
 inline constexpr unsigned width = 640, height = 480;
@@ -36,8 +39,26 @@ inline bool to_y8(const void *pixels, std::size_t available, unsigned stride,
             std::memcpy(target, row, width);
         } else if (fourcc == V4L2_PIX_FMT_Y10P) {
             // Standard MIPI RAW10: four high bytes, then their packed low2s.
+#if defined(__aarch64__) && defined(__ARM_NEON)
+            // Five consecutive 16-byte loads contain 64 pixels. Each table
+            // lookup drops every fifth byte, without reading row padding.
+            static_assert(width % 64 == 0);
+            const uint8x16_t high = {0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 12, 13, 15, 16, 17, 18};
+            for (unsigned x = 0; x < width; x += 64, row += 80) {
+                const uint8x16_t a = vld1q_u8(row);
+                const uint8x16_t b = vld1q_u8(row + 16);
+                const uint8x16_t c = vld1q_u8(row + 32);
+                const uint8x16_t d = vld1q_u8(row + 48);
+                const uint8x16_t e = vld1q_u8(row + 64);
+                vst1q_u8(target + x, vqtbl2q_u8({a, b}, high));
+                vst1q_u8(target + x + 16, vqtbl2q_u8({b, c}, vaddq_u8(high, vdupq_n_u8(4))));
+                vst1q_u8(target + x + 32, vqtbl2q_u8({c, d}, vaddq_u8(high, vdupq_n_u8(8))));
+                vst1q_u8(target + x + 48, vqtbl2q_u8({d, e}, vaddq_u8(high, vdupq_n_u8(12))));
+            }
+#else
             for (unsigned x = 0; x < width; x += 4)
                 std::memcpy(target + x, row + x / 4 * 5, 4);
+#endif
         } else {
             for (unsigned x = 0; x < width; ++x) {
                 const unsigned sample = unsigned(row[2 * x]) | unsigned(row[2 * x + 1]) << 8;
