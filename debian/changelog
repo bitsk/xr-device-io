@@ -1,3 +1,9 @@
+xr-device-io (0.1.14) unstable; urgency=medium
+
+  * Skip stale SEE ring payloads before stable-copy checks.
+
+ -- bits <bigbits@hackx.cc>  Sat, 28 Nov 2026 21:06:27 +0800
+
 xr-device-io (0.1.13) unstable; urgency=medium
 
   * Deliver bounded left and right motor commands through the Nordic owner.

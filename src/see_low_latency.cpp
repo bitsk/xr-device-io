@@ -186,6 +186,10 @@ int LowLatencyChannel::drain(std::vector<Event> &out) {
         auto *counter=reinterpret_cast<const std::uint32_t *>(src+12);
         auto before=__atomic_load_n(counter,__ATOMIC_ACQUIRE);
         if (!before) continue;
+        // Only a new serial can be delivered. The ring retains old payloads
+        // until overwritten, so avoid two volatile copies of every stale slot.
+        const auto delta=distance(last_counter_,before);
+        if (!delta || delta>=0x80000000u) continue;
         Event e{}, second{};
         const volatile std::uint8_t *v=src;
         for (std::size_t k=0;k<e.size();++k) e[k]=v[k];
@@ -193,8 +197,7 @@ int LowLatencyChannel::drain(std::vector<Event> &out) {
         for (std::size_t k=0;k<second.size();++k) second[k]=v[k];
         if (e!=second) continue;
         if (before!=__atomic_load_n(counter,__ATOMIC_ACQUIRE) || before!=get32(e,12)) continue;
-        auto delta=distance(last_counter_,before);
-        if (delta && delta<0x80000000u) pending.push_back(e);
+        pending.push_back(e);
     }
     rc=sync(DMA_BUF_SYNC_END|DMA_BUF_SYNC_READ);
     if (rc) return rc;
