@@ -168,7 +168,7 @@ public:
             std::copy(head_pose.position.begin(),head_pose.position.end(), packet.hmd_position);
             std::copy(head_pose.orientation_xyzw.begin(),head_pose.orientation_xyzw.end(), packet.hmd_orientation_xyzw);
         }
-        const bool metadata_only = !hand_observer_ && meta.exposure_phase == 2 && omit_long_mosaics();
+        const bool metadata_only = !hand_observer_ && !wants_pixels(meta.exposure_phase);
         bool ok;
         if (metadata_only) {
             ok = send(fd_, &packet, sizeof(packet), MSG_DONTWAIT | MSG_NOSIGNAL) == sizeof(packet);
@@ -218,16 +218,19 @@ private:
         ::close(memory);
         return ok;
     }
-    bool omit_long_mosaics()
+    bool wants_pixels(unsigned phase)
     {
-        if (!omit_long_mosaics_) {
-            a081_controller_input_header request{};
-            const auto n = recv(fd_, &request, sizeof(request), MSG_DONTWAIT | MSG_TRUNC);
-            omit_long_mosaics_ = n == sizeof(request) && request.magic == A081_CONTROLLER_INPUT_MAGIC &&
-                request.version == A081_CONTROLLER_INPUT_VERSION && request.bytes == sizeof(request) &&
-                request.type == A081_CONTROLLER_OUTPUT_OMIT_LONG_MOSAICS;
-        }
-        return omit_long_mosaics_;
+        a081_controller_mosaic_demand demand{};
+        ssize_t n;
+        do {
+            n = recv(fd_, &demand, sizeof(demand), MSG_DONTWAIT | MSG_TRUNC);
+            if (n == sizeof(demand) && demand.header.magic == A081_CONTROLLER_INPUT_MAGIC &&
+                demand.header.version == A081_CONTROLLER_INPUT_VERSION && demand.header.bytes == sizeof(demand) &&
+                demand.header.type == A081_CONTROLLER_OUTPUT_MOSAIC_DEMAND && !demand.reserved &&
+                !(demand.phase_mask & ~A081_CONTROLLER_ALL_MOSAICS))
+                phase_mask_ = demand.phase_mask;
+        } while (n > 0 || (n < 0 && errno == EINTR));
+        return phase > 2 || (phase_mask_ & (1u << phase));
     }
     static std::uint64_t monotonic_ns()
     {
@@ -275,10 +278,10 @@ private:
             getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &n) || n != sizeof(cred) || cred.uid != 0) {
             ::close(fd); return false;
         }
-        fd_ = fd; omit_long_mosaics_ = false; return true;
+        fd_ = fd; phase_mask_ = A081_CONTROLLER_ALL_MOSAICS; return true;
     }
     bool hand_observer_ = false;
-    bool omit_long_mosaics_ = false;
+    unsigned phase_mask_ = A081_CONTROLLER_ALL_MOSAICS;
     std::uint64_t metadata_only_sent_{};
     std::uint64_t fixed_hand_exposure_ns_{};
     std::string path_;

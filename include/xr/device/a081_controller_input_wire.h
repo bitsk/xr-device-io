@@ -7,18 +7,15 @@
  * capture/radio owner may connect. Pixels are real Y8 camera mosaics in one
  * sealed memfd passed with SCM_RIGHTS; neither process sends pointers. */
 #define A081_CONTROLLER_INPUT_MAGIC UINT32_C(0x43494e41)
-#define A081_CONTROLLER_INPUT_VERSION 4u
-#define A081_CONTROLLER_INPUT_ABI_DESCRIPTOR "A081_CONTROLLER_INPUT_ABI:v4:radio88:frame216:timestamp80:omit_long32"
+#define A081_CONTROLLER_INPUT_VERSION 5u
+#define A081_CONTROLLER_INPUT_ABI_DESCRIPTOR "A081_CONTROLLER_INPUT_ABI:v5:radio88:frame216:timestamp80:mosaic_demand40"
 /* Retained in each producer/worker ELF so packaging can reject mixed ABIs. */
 #if defined(__GNUC__)
 __attribute__((used)) static const char a081_controller_input_abi_descriptor[] = A081_CONTROLLER_INPUT_ABI_DESCRIPTOR;
 #endif
 enum { A081_CONTROLLER_INPUT_RADIO = 1, A081_CONTROLLER_INPUT_FRAME = 2,
        A081_CONTROLLER_OUTPUT_TIMESTAMP_REQUEST = 3,
-       /* Header-only, worker -> camera client, once per connection. Following
-        * phase 2 frames may have zero mosaic sizes/offsets and no SCM_RIGHTS.
-        * All head-pose and exposure metadata is still delivered. */
-       A081_CONTROLLER_OUTPUT_OMIT_LONG_MOSAICS = 4 };
+       A081_CONTROLLER_OUTPUT_MOSAIC_DEMAND = 4 };
 enum {
     A081_CONTROLLER_FRAME_REAL_QCFT_PAIR = 1,
     A081_CONTROLLER_FRAME_STOCK_CAMERA_ORDER = 2,
@@ -37,6 +34,15 @@ enum {
 struct a081_controller_input_header {
     uint32_t magic, version, bytes, type;
     uint64_t sequence, sent_monotonic_ns;
+};
+
+/* Worker -> camera. Each bit requests full pixels for the corresponding
+ * exposure phase. All three phases still deliver their timing and head pose.
+ * New connections start with full pixels until the worker sends a demand. */
+enum { A081_CONTROLLER_ALL_MOSAICS = 7 };
+struct a081_controller_mosaic_demand {
+    struct a081_controller_input_header header;
+    uint32_t phase_mask, reserved;
 };
 
 struct a081_controller_radio_input {
@@ -79,6 +85,7 @@ struct a081_controller_timestamp_request {
 
 #ifdef __cplusplus
 static_assert(sizeof(a081_controller_input_header) == 32, "input header ABI");
+static_assert(sizeof(a081_controller_mosaic_demand) == 40, "mosaic demand ABI");
 static_assert(sizeof(a081_controller_radio_input) == 88, "radio input ABI");
 static_assert(sizeof(a081_controller_frame_input) == 216, "frame input ABI");
 static_assert(sizeof(a081_controller_timestamp_request) == 80, "timestamp request ABI");
