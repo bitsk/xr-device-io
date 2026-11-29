@@ -29,7 +29,7 @@ inline bool continuous_capture_enabled()
     return value && std::string(value) == "1";
 }
 struct CapturedFrame {
-    head::Bytes y8;
+    std::unique_ptr<Y8Plane> y8;
     std::uint32_t sequence{}, buffer_index{}, flags{};
     std::uint64_t dq_timestamp_ns{}, receive_monotonic_ns{}, receive_boottime_ns{};
 };
@@ -250,7 +250,7 @@ private:
         auto image = images_.find(sequence); auto meta = timings_.find(sequence);
         if (image == images_.end() || meta == timings_.end()) return;
         const auto &i = image->second; const auto &t = meta->second.record;
-        const bool valid = meta->second.valid && !(i.flags & V4L2_BUF_FLAG_ERROR) && i.y8.size() == image_bytes &&
+        const bool valid = meta->second.valid && !(i.flags & V4L2_BUF_FLAG_ERROR) && i.y8 &&
             (i.flags & V4L2_BUF_FLAG_TIMESTAMP_MASK) == V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC &&
             (i.flags & V4L2_BUF_FLAG_TSTAMP_SRC_MASK) == V4L2_BUF_FLAG_TSTAMP_SRC_EOF &&
             i.buffer_index == t.image_buffer_index && i.dq_timestamp_ns == t.eof_monotonic_ns / 1000 * 1000;
@@ -275,7 +275,7 @@ private:
                       << " stock_y8_submit_ns=" << (interpreted ? stock_time.submit_boottime_ns : 0)
                       << " qvr_submitted=0" << std::endl;
         }
-        preview_.timed_y8(slot_, sequence, i.receive_monotonic_ns, i.y8.data(), i.y8.size(),
+        if (i.y8) preview_.timed_y8(slot_, sequence, i.receive_monotonic_ns, i.y8->data(), i.y8->size(),
             valid, valid && valid_pattern_exposure(t), t.exposure_phase, effective_exposure,
             t.sensor_sequence, t.sof_monotonic_ns, t.stream_id, t.phase_anchor_sof_qtimer,
             t.exposure_status, t.flags);

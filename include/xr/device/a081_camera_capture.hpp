@@ -48,7 +48,8 @@ inline std::uint64_t clock_ns(clockid_t id)
     checked(clock_gettime(id, &now), "camera clock");
     return std::uint64_t(now.tv_sec) * 1000000000ULL + now.tv_nsec;
 }
-inline void save_bytes(const std::string &path, const head::Bytes &bytes)
+template <typename Buffer>
+inline void save_bytes(const std::string &path, const Buffer &bytes)
 {
     const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     checked(fd, "create camera snapshot");
@@ -150,9 +151,10 @@ public:
                                plane.bytesused <= mapping.length;
         const bool buffer_error = buffer.flags & V4L2_BUF_FLAG_ERROR;
         const auto *pixels = static_cast<const std::uint8_t *>(mapping.address) + (layout_ok ? plane.data_offset : 0);
-        head::Bytes y8, raw;
-        const bool converted = !buffer_error && layout_ok &&
-            to_y8(pixels, plane.bytesused - plane.data_offset, stride_, fourcc_, y8);
+        head::Bytes raw;
+        auto y8 = !buffer_error && layout_ok
+            ? to_y8(pixels, plane.bytesused - plane.data_offset, stride_, fourcc_) : nullptr;
+        const bool converted = static_cast<bool>(y8);
         // The bounded startup-AE owner publishes this marker only after the
         // physical gate rises. Discard 30 subsequent valid frames, keeping
         // pre-barrier/stale startup images out of the exposure decision.
@@ -202,13 +204,13 @@ public:
         if (snapshot) {
             const auto prefix = output + "/camera-slot" + std::to_string(slot) + "-first";
             if (ae_gate_file_.empty()) save_bytes(prefix + ".raw", raw);
-            save_bytes(prefix + ".y8", y8);
+            save_bytes(prefix + ".y8", *y8);
             saved_ = true;
             std::lock_guard<std::mutex> output_lock(output_mutex);
             std::cout << "stage=camera_snapshot slot=" << slot << " sequence=" << buffer.sequence
                       << " prefix=" << std::quoted(prefix) << " projection=linear_msb8" << std::endl;
         }
-        if (converted && !frame) preview_.y8(slot, buffer.sequence, receive_mono, y8.data(), y8.size());
+        if (converted && !frame) preview_.y8(slot, buffer.sequence, receive_mono, y8->data(), y8->size());
         if (frame) *frame = {std::move(y8), buffer.sequence, buffer.index, buffer.flags,
                             timestamp, receive_mono, receive_boot};
         return true;

@@ -136,7 +136,7 @@ public:
         }
         if (!have_pose) ++missing_pose_;
         for (const auto &frame : group.frames) {
-            if (frame.image.y8.size() != camera::image_bytes) { ++dropped_; return; }
+            if (!frame.image.y8) { ++dropped_; return; }
         }
         std::uint64_t bracket = 0;
         for (const auto &f : group.frames) bracket = std::max(bracket, std::uint64_t(f.timing.clock_bracket_ns));
@@ -240,8 +240,8 @@ private:
         std::array<iovec, 2 * camera::height> rows;
         for (unsigned y = 0; y < camera::height; ++y) {
             const auto offset = y * camera::width;
-            rows[2 * y] = {const_cast<std::uint8_t *>(left.image.y8.data() + offset), camera::width};
-            rows[2 * y + 1] = {const_cast<std::uint8_t *>(right.image.y8.data() + offset), camera::width};
+            rows[2 * y] = {const_cast<std::uint8_t *>(left.image.y8->data() + offset), camera::width};
+            rows[2 * y + 1] = {const_cast<std::uint8_t *>(right.image.y8->data() + offset), camera::width};
         }
         auto *row = rows.data();
         auto *end = row + rows.size();

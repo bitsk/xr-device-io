@@ -2,7 +2,9 @@
 #pragma once
 
 #include <xr/device/abi_reference.hpp>
+#include <array>
 #include <cstdint>
+#include <memory>
 #include <cstring>
 #include <linux/videodev2.h>
 #if defined(__aarch64__) && defined(__ARM_NEON)
@@ -12,29 +14,32 @@
 namespace a081::stock::camera {
 inline constexpr unsigned width = 640, height = 480;
 inline constexpr std::size_t image_bytes = width * height;
+using Y8Plane = std::array<std::uint8_t, image_bytes>;
 
 // Convert actual V4L2 memory, respecting the negotiated stride. This linear
 // 10-bit -> 8-bit projection matches the recovered stock default gamma=1,
 // OV7251 black_bias=0 (camera-input-contract.json); it does not emulate other
 // gamma/LUT/client overrides. Stock uses RAW16; CAMSS may export Y10P.
 // No timestamps, camera identities or missing pixels are manufactured here.
-inline bool to_y8(const void *pixels, std::size_t available, unsigned stride,
-                  std::uint32_t fourcc, head::Bytes &out)
+inline std::unique_ptr<Y8Plane> to_y8(const void *pixels, std::size_t available, unsigned stride,
+                  std::uint32_t fourcc)
 {
     unsigned row_bytes;
     switch (fourcc) {
     case V4L2_PIX_FMT_GREY: row_bytes = width; break;
     case V4L2_PIX_FMT_Y10P: row_bytes = width * 5 / 4; break;
     case V4L2_PIX_FMT_Y10: row_bytes = width * 2; break;
-    default: return false;
+    default: return nullptr;
     }
     if (!pixels || stride < row_bytes ||
-        available < std::size_t(stride) * (height - 1) + row_bytes) return false;
-    out.resize(image_bytes);
+        available < std::size_t(stride) * (height - 1) + row_bytes) return nullptr;
+    // All formats below write every pixel. Default-initialize the array to
+    // avoid clearing a whole plane immediately before the conversion.
+    std::unique_ptr<Y8Plane> out(new Y8Plane);
     const auto *source = static_cast<const std::uint8_t *>(pixels);
     for (unsigned y = 0; y < height; ++y) {
         const auto *row = source + std::size_t(y) * stride;
-        auto *target = out.data() + y * width;
+        auto *target = out->data() + y * width;
         if (fourcc == V4L2_PIX_FMT_GREY) {
             std::memcpy(target, row, width);
         } else if (fourcc == V4L2_PIX_FMT_Y10P) {
@@ -73,21 +78,18 @@ inline bool to_y8(const void *pixels, std::size_t available, unsigned stride,
             }
         }
     }
-    return true;
+    return out;
 }
 
 // Exact DSP 1280x480 layout, not two whole planes concatenated. The caller
 // must first establish physical A/B identity and exposure pairing. This
 // function neither selects frames nor certifies their synchronization.
-inline bool side_by_side(const head::Bytes &a, const head::Bytes &b, head::Bytes &out)
+inline void side_by_side(const Y8Plane &a, const Y8Plane &b, head::Bytes &out)
 {
-    if (a.size() != image_bytes || b.size() != image_bytes || &out == &a || &out == &b)
-        return false;
     out.resize(2 * image_bytes);
     for (unsigned y = 0; y < height; ++y) {
         std::memcpy(out.data() + y * 2 * width, a.data() + y * width, width);
         std::memcpy(out.data() + y * 2 * width + width, b.data() + y * width, width);
     }
-    return true;
 }
 } // namespace a081::stock::camera
