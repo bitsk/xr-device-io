@@ -1,3 +1,9 @@
+xr-device-io (0.1.24) unstable; urgency=medium
+
+  * Keep packed RAW10 lookup pairs in registers during camera capture.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 08:42:48 +0800
+
 xr-device-io (0.1.21) unstable; urgency=medium
 
   * Reacquire synchronized camera exposure after a latched frame deadline.

@@ -45,15 +45,22 @@ inline bool to_y8(const void *pixels, std::size_t available, unsigned stride,
             static_assert(width % 64 == 0);
             const uint8x16_t high = {0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 12, 13, 15, 16, 17, 18};
             for (unsigned x = 0; x < width; x += 64, row += 80) {
-                const uint8x16_t a = vld1q_u8(row);
-                const uint8x16_t b = vld1q_u8(row + 16);
-                const uint8x16_t c = vld1q_u8(row + 32);
-                const uint8x16_t d = vld1q_u8(row + 48);
-                const uint8x16_t e = vld1q_u8(row + 64);
-                vst1q_u8(target + x, vqtbl2q_u8({a, b}, high));
-                vst1q_u8(target + x + 16, vqtbl2q_u8({b, c}, vaddq_u8(high, vdupq_n_u8(4))));
-                vst1q_u8(target + x + 32, vqtbl2q_u8({c, d}, vaddq_u8(high, vdupq_n_u8(8))));
-                vst1q_u8(target + x + 48, vqtbl2q_u8({d, e}, vaddq_u8(high, vdupq_n_u8(12))));
+                // Keep adjacent lookup tables in consecutive registers. GCC spills
+                // overlapping intrinsic table pairs in the inlined capture loop.
+                asm volatile(
+                    "ld1 {v0.16b-v3.16b}, [%[row]]\n\t"
+                    "ldr q4, [%[row], #64]\n\t"
+                    "tbl v0.16b, {v0.16b,v1.16b}, %[first].16b\n\t"
+                    "tbl v1.16b, {v1.16b,v2.16b}, %[second].16b\n\t"
+                    "tbl v2.16b, {v2.16b,v3.16b}, %[third].16b\n\t"
+                    "tbl v3.16b, {v3.16b,v4.16b}, %[fourth].16b\n\t"
+                    "st1 {v0.16b-v3.16b}, [%[out]]"
+                    :
+                    : [row] "r"(row), [out] "r"(target + x), [first] "w"(high),
+                      [second] "w"(vaddq_u8(high, vdupq_n_u8(4))),
+                      [third] "w"(vaddq_u8(high, vdupq_n_u8(8))),
+                      [fourth] "w"(vaddq_u8(high, vdupq_n_u8(12)))
+                    : "v0", "v1", "v2", "v3", "v4", "memory");
             }
 #else
             for (unsigned x = 0; x < width; x += 4)
