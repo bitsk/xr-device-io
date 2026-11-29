@@ -6,7 +6,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
-#include <functional>
+#include <memory>
 
 namespace a081::stock::camera {
 struct FrameGroup {
@@ -19,9 +19,9 @@ struct FrameGroup {
 // and gain; never manufacture a missing view or retime a stale image.
 class FrameGroups {
 public:
-    explicit FrameGroups(std::uint64_t exposure_ns,
-                         std::function<void(const FrameGroup &)> ready = {})
-        : ready_callback_(std::move(ready)), exposure_ns_(exposure_ns) {}
+    using Group = std::shared_ptr<const FrameGroup>;
+    explicit FrameGroups(std::uint64_t exposure_ns, bool controller_enabled = false)
+        : controller_enabled_(controller_enabled), exposure_ns_(exposure_ns) {}
     void gate_high(std::uint64_t after_boottime_ns)
     {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -56,10 +56,19 @@ public:
             if (!stock_a081_y8_time(group.frames[0].timing.sof_boottime_ns, exposure, time))
                 throw std::runtime_error("Invalid real camera exposure timing");
             group.submit_boottime_ns = time.submit_boottime_ns;
-            // The controller tee consumes each verified group before the
-            // head RPC queue can discard it. push() serializes this callback.
-            if (ready_callback_) ready_callback_(group);
-            ready_.push_back(std::move(group)); ++prepared_;
+            auto verified = std::make_shared<const FrameGroup>(std::move(group));
+            if (controller_enabled_) {
+                // Keep at most one full exposure cycle waiting behind the
+                // current export. A stalled consumer cannot hold up capture.
+                if (controller_ready_.size() == 3) {
+                    controller_ready_.pop_front();
+                    ++controller_queue_drops_;
+                }
+                controller_ready_.push_back(verified);
+                controller_high_water_ = std::max(controller_high_water_, controller_ready_.size());
+                controller_available_.notify_one();
+            }
+            ready_.push_back(std::move(verified)); ++prepared_;
             available_.notify_one();
             // Bound latency and memory if original RPC processing is slower
             // than the camera. Report these actual drops; never replay them.
@@ -73,11 +82,29 @@ public:
         std::unique_lock<std::mutex> lock(mutex_);
         return available_.wait_for(lock, timeout, [this] { return !ready_.empty(); });
     }
-    bool take(std::uint64_t latest_imu_ns, FrameGroup &out)
+    Group take(std::uint64_t latest_imu_ns)
     {
         std::lock_guard<std::mutex> guard(mutex_);
-        if (ready_.empty() || ready_.front().submit_boottime_ns > latest_imu_ns) return false;
-        out = std::move(ready_.front()); ready_.pop_front(); return true;
+        if (ready_.empty() || ready_.front()->submit_boottime_ns > latest_imu_ns) return {};
+        auto group = std::move(ready_.front());
+        ready_.pop_front();
+        return group;
+    }
+    Group wait_controller()
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        controller_available_.wait(lock, [this] { return controller_closed_ || !controller_ready_.empty(); });
+        if (controller_ready_.empty()) return {};
+        auto group = std::move(controller_ready_.front());
+        controller_ready_.pop_front();
+        ++controller_dequeued_;
+        return group;
+    }
+    void close_controller()
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        controller_closed_ = true;
+        controller_available_.notify_one();
     }
     bool empty()
     {
@@ -88,6 +115,8 @@ public:
         std::lock_guard<std::mutex> guard(mutex_);
         std::cout << "stage=camera_group_summary prepared=" << prepared_ << " startup_discard=" << startup_discard_
                   << " exposure_discard=" << exposure_discard_ << " unmatched_views=" << unmatched_ << " backpressure_drop=" << backpressure_drop_
+                  << " controller_dequeued=" << controller_dequeued_ << " controller_queue_drops=" << controller_queue_drops_
+                  << " controller_high_water=" << controller_high_water_ << " controller_pending=" << controller_ready_.size()
                   << " queued=" << ready_.size() << " tolerance_ns=1000000 same_sequence_required=0" << std::endl;
     }
 private:
@@ -95,8 +124,12 @@ private:
     std::mutex mutex_;
     std::condition_variable available_;
     std::array<std::deque<TimedFrame>, 4> pending_;
-    std::deque<FrameGroup> ready_;
-    std::function<void(const FrameGroup &)> ready_callback_;
+    std::deque<Group> ready_, controller_ready_;
+    std::condition_variable controller_available_;
+    const bool controller_enabled_;
+    bool controller_closed_{};
+    std::size_t controller_high_water_{};
+    std::uint64_t controller_queue_drops_{}, controller_dequeued_{};
     std::uint64_t exposure_ns_, earliest_{}, prepared_{}, startup_discard_{}, unmatched_{}, backpressure_drop_{}, exposure_discard_{};
 };
 } // namespace a081::stock::camera

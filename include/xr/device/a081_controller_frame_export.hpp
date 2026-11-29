@@ -67,6 +67,7 @@ public:
                   << " fixed_nominal_exposure_ns=" << fixed_hand_exposure_ns_
                   << " optical_phase_verified=0 hmd_sample=native_ring_nearest_no_prediction" << std::endl;
     }
+    bool enabled() const { return !path_.empty(); }
     ~FrameExporter()
     {
         if (fd_ >= 0) ::close(fd_);
@@ -78,8 +79,8 @@ public:
     // Bind before capture starts; clear only after capture and main frame
     // callers have stopped. The callback owns no Ring or DMA lifetime.
     void set_native_history_query(NativeHistoryQuery query) { history_query_=std::move(query); }
-    // Invoked by the serialized group-ready callback, independently of QVR
-    // RPC completion. Capture is joined before this exporter is destroyed.
+    // Each endpoint has a single caller. The hand observer runs after its
+    // matching QVR RPC; the controller consumer runs independently.
     void frame(const camera::FrameGroup &group)
     {
         if (path_.empty()) return;

@@ -1,3 +1,9 @@
+xr-device-io (0.1.26) unstable; urgency=medium
+
+  * Queue immutable camera groups for independent controller delivery.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 10:15:50 +0800
+
 xr-device-io (0.1.25) unstable; urgency=medium
 
   * Fill fixed-size camera image planes directly during format conversion.
