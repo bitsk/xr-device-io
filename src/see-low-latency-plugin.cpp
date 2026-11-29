@@ -210,6 +210,8 @@ int run() {
     if(ok && !requested_stop && !interrupted) for(unsigned i=0;i<2;++i) workers[i]=std::async(std::launch::async, [&,i] {
         std::uint64_t last=0,last_raw=0,max_age=0,max_uncertainty=0;
         ClockAnchor previous=initial;
+        std::vector<xr::see::Event> events;
+        events.reserve(xr::see::native_capacity);
         bool first=true;
         while(!stopping.load() && !disconnected.load() && !failed.load()) {
             if(first) std::fprintf(stderr,"stage=see_poll_begin boottime_ns=%llu kind=%u\n",(unsigned long long)now(),i);
@@ -217,7 +219,7 @@ int run() {
             if(first || result) std::fprintf(stderr,"stage=see_poll_end boottime_ns=%llu kind=%u rc=%d stopping=%u\n",
                 (unsigned long long)now(),i,result,unsigned(stopping.load()));
             if(stopping.load()) break;
-            std::vector<xr::see::Event> events;
+            events.clear();
             if(!result) result=channels[i]->drain(events);
             if(first) std::fprintf(stderr,"stage=see_first_drain boottime_ns=%llu kind=%u rc=%d events=%zu\n",
                 (unsigned long long)now(),i,result,events.size());

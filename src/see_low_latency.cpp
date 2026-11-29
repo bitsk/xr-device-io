@@ -179,7 +179,7 @@ int LowLatencyChannel::drain(std::vector<Event> &out) {
     if (!initialized_) return -EINVAL;
     int rc=sync(DMA_BUF_SYNC_START|DMA_BUF_SYNC_READ);
     if (rc) return rc;
-    std::vector<Event> pending;
+    const auto start=out.size();
     auto *base=static_cast<const std::uint8_t *>(mapping_);
     for (std::size_t i=0; i<bytes/event_bytes; ++i) {
         const auto *src=base+i*event_bytes;
@@ -197,17 +197,18 @@ int LowLatencyChannel::drain(std::vector<Event> &out) {
         for (std::size_t k=0;k<second.size();++k) second[k]=v[k];
         if (e!=second) continue;
         if (before!=__atomic_load_n(counter,__ATOMIC_ACQUIRE) || before!=get32(e,12)) continue;
-        pending.push_back(e);
+        out.push_back(e);
     }
     rc=sync(DMA_BUF_SYNC_END|DMA_BUF_SYNC_READ);
-    if (rc) return rc;
-    std::sort(pending.begin(),pending.end(),[this](const Event &a,const Event &b) {
+    if (rc) { out.resize(start); return rc; }
+    const auto first=out.begin()+start;
+    std::sort(first,out.end(),[this](const Event &a,const Event &b) {
         return distance(last_counter_,get32(a,12)) < distance(last_counter_,get32(b,12));
     });
-    for (const auto &e:pending) {
-        auto counter=get32(e,12), delta=distance(last_counter_,counter);
+    for (auto event=first;event!=out.end();++event) {
+        auto counter=get32(*event,12), delta=distance(last_counter_,counter);
         if (last_counter_ && delta>1) skipped_+=delta-1;
-        last_counter_=counter; out.push_back(e);
+        last_counter_=counter;
     }
     return 0;
 }
