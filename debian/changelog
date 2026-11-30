@@ -1,3 +1,9 @@
+xr-device-io (0.1.30) unstable; urgency=medium
+
+  * Send the original VR700 initialization pattern before serial tracking.
+
+ -- bits <bigbits@hackx.cc>  Mon, 30 Nov 2026 16:00:25 +0800
+
 xr-device-io (0.1.29) unstable; urgency=medium
 
   * Reuse shared exposure phases for VR700 hand and controller frames.

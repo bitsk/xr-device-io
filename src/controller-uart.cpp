@@ -172,6 +172,12 @@ int main(int argc,char **argv) try {
     require(sock.fd>=0 && !connect(sock.fd,reinterpret_cast<sockaddr *>(&address),sizeof(address)) &&
         !getsockopt(sock.fd,SOL_SOCKET,SO_PEERCRED,&peer,&peer_size) && peer_size==sizeof(peer) && peer.uid==0,"SDK peer connection");
     Uart uart;uart.open_device(device);Power power;power.start(gpiochip);
+    // QiyiController::initialize -> SerialPortIO::Write(pattern=0x15,time=0).
+    // The original wrapper selects hand0; AddHandle selects UART mode1.
+    // Keep this one-time stock setup before heartbeat/camera-time traffic.
+    const uint8_t initialize[]={0xa5,9,0x21,0x15,0,0,0,0,0x3f};
+    uart.write_frame(initialize,sizeof(initialize));
+    std::puts("{\"kind\":\"controller_uart_initial_pattern\",\"pattern\":21,\"uart_mode\":1}");
     std::puts("{\"kind\":\"controller_uart_ready\",\"baud\":921600,\"flow_control\":\"RTSCTS\",\"rx_bytes\":36,\"heartbeat_ms\":100}");
     std::array<uint8_t,16384> buffer{};size_t used=0;
     u64 sequence=0,rx=0,valid=0,bad=0,dropped=0,heartbeats=0,timestamps=0,rejected=0,request_sequence=0;
