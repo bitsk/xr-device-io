@@ -1,3 +1,9 @@
+xr-device-io (0.1.29) unstable; urgency=medium
+
+  * Reuse shared exposure phases for VR700 hand and controller frames.
+
+ -- bits <bigbits@hackx.cc>  Mon, 30 Nov 2026 14:54:03 +0800
+
 xr-device-io (0.1.28) unstable; urgency=medium
 
   * Reuse the output batch when draining each low-latency IMU channel.

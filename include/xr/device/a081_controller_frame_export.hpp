@@ -43,7 +43,9 @@ public:
         if (std::getenv("A081_CONTROLLER_CANDIDATE_PHASE") || std::getenv("A081_CONTROLLER_FRAME_PHASE_PROFILE"))
             throw std::runtime_error("Sequence-derived controller phases are unsupported; require QCFT v2 kernel schedule");
         const char *device = std::getenv("XR_DEVICE");
-        if (hand_observer_ && device && std::string(device) == "vr700") {
+        const char *exposure_profile = std::getenv("A081_CONTROLLER_EXPOSURE_PROFILE");
+        const bool three_phase = exposure_profile && std::string(exposure_profile) == "kernel-three-phase";
+        if (hand_observer_ && device && std::string(device) == "vr700" && !three_phase) {
             // capture_live verifies the selected DT identity. The session
             // reads these fixed controls back before STREAMON; no AE/pattern
             // runs in this mode. Preserve their nominal, non-optical scope.
