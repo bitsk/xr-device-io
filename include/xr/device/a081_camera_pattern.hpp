@@ -22,7 +22,9 @@ public:
         if (!enabled_) return;
         phase2_lines_ = positive_env("A081_CONTROLLER_PATTERN_PHASE2_LINES");
         phase2_gain_ = positive_env("A081_CONTROLLER_PATTERN_PHASE2_GAIN");
-        if (phase2_lines_ > 670 || phase2_gain_ > 1023)
+        short_lines_ = positive_env("A081_CONTROLLER_PATTERN_SHORT_LINES");
+        short_gain_ = positive_env("A081_CONTROLLER_PATTERN_SHORT_GAIN");
+        if (phase2_lines_ > 670 || phase2_gain_ > 1023 || short_lines_ > 670 || short_gain_ > 1023)
             throw std::runtime_error("Invalid held AE settings for 690-line pattern");
         const char *nodes = std::getenv("A081_CONTROLLER_PATTERN_CSID_NODES");
         if (!nodes) throw std::runtime_error("Pattern requires four owned CSID nodes");
@@ -87,8 +89,8 @@ public:
                 config.enable = 1;
                 config.anchor_sof_qtimer = frames[i].timing.sof_qtimer;
                 config.period_qtimer = periods[i];
-                config.steps[0] = {2, 32, 690, 0};
-                config.steps[1] = {2, 32, 690, 0};
+                config.steps[0] = {short_lines_, short_gain_, 690, 0};
+                config.steps[1] = {short_lines_, short_gain_, 690, 0};
                 config.steps[2] = {phase2_lines_, phase2_gain_, 690, 0};
                 const int rc = operation(i, config);
                 if (rc) {
@@ -128,8 +130,8 @@ public:
                 }
                 return false;
             }
-            const auto expected_lines = m.exposure_phase == 2 ? phase2_lines_ : 2;
-            const auto expected_gain = m.exposure_phase == 2 ? phase2_gain_ : 32;
+            const auto expected_lines = m.exposure_phase == 2 ? phase2_lines_ : short_lines_;
+            const auto expected_gain = m.exposure_phase == 2 ? phase2_gain_ : short_gain_;
             if (m.exposure_lines != expected_lines || m.analogue_gain != expected_gain ||
                 m.exposure_ns != std::uint64_t(expected_lines) * 928 * 1000000000ULL / 48000000)
                 return false;
@@ -190,7 +192,7 @@ private:
     unsigned armed_mask_{}, period_count_{};
     std::uint64_t recovery_sof_{};
     std::array<std::array<std::uint32_t, 8>, 4> interval_history_{};
-    std::uint32_t phase2_lines_{}, phase2_gain_{};
+    std::uint32_t phase2_lines_{}, phase2_gain_{}, short_lines_{}, short_gain_{};
     std::array<std::string, 4> nodes_;
     std::array<std::uint64_t, 4> previous_sof_{}, anchors_{};
     std::array<std::uint32_t, 4> previous_sequence_{};

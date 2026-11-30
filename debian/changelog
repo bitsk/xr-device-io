@@ -1,3 +1,9 @@
+xr-device-io (0.1.31) unstable; urgency=medium
+
+  * Use explicit short exposure controls in the shared SOF schedule.
+
+ -- bits <bigbits@hackx.cc>  Mon, 30 Nov 2026 16:43:16 +0800
+
 xr-device-io (0.1.30) unstable; urgency=medium
 
   * Send the original VR700 initialization pattern before serial tracking.
