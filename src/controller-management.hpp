@@ -56,7 +56,7 @@ class ControllerManagement {
             h.battery = -1;
             h.sample = 0;
         }
-        if (h.started && h.bond == 1) {
+        if (h.deadline && h.bond == 1) {
             h.deadline = 0;
             h.started = false;
             h.pending = idle;

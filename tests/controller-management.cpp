@@ -46,6 +46,16 @@ static void credentials_and_age() {
 
 int main() {
     credentials_and_age();
+    // The receiver may report a bond before the second hand gets its SPI slot.
+    {
+        ControllerManagement early;
+        for (unsigned side : {0u, 1u}) early.pattern(side, 32, 0x11, early.second);
+        assert(early.start(3, early.discover, early.second));
+        early.sent(0);
+        early.pattern(1, 32, 0x33, early.second + 1);
+        assert(early.hands[0].pending == early.cancel && early.hands[1].pending == early.idle);
+        assert(!early.hands[0].deadline && !early.hands[1].deadline);
+    }
     ControllerManagement radio;
     constexpr auto now = radio.second;
     using M = ControllerManagement;
