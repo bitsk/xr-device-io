@@ -77,6 +77,17 @@ int main() {
         uart.pattern(1, 19, 4, t + M::window);
         uart.pattern(0, 19, 3, t + M::window);
         assert(!uart.start(3, M::discover, t + M::window));
+        uart.uart_battery(0, 204, t + M::window);
+        for (unsigned n = 1; n <= 20; ++n) {
+            auto stamp = t + M::window + n * M::second;
+            uart.uart_observation(0, stamp);
+            uart.hands[0].sample = stamp;
+            assert(uart.current_battery(uart.hands[0], stamp) == 80);
+        }
+        const auto reconnect = t + 2 * M::window;
+        assert(uart.current_battery(uart.hands[0], reconnect) == -1);
+        uart.pattern(0, 19, 3, reconnect);
+        assert(uart.current_battery(uart.hands[0], reconnect) == -1);
         Haptics motor;
         motor.saw_controller(1, t);
         motor.queue({t, A081_HAPTIC_MAGIC, 20, 1, 5});

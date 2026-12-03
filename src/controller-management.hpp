@@ -11,7 +11,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 
-// Only the radio owner advances these states, once per real Nordic exchange.
+// Only the active transport owner advances these states from receiver reports.
 class ControllerManagement {
   public:
     enum class Receiver { nordic, uart };
@@ -46,8 +46,18 @@ class ControllerManagement {
             }
         }
     }
+    void uart_observation(unsigned side, uint64_t now) {
+        auto &h = hands[side];
+        if ((!h.pattern || now - h.pattern > 12 * second) &&
+            (!h.sample || now - h.sample > 3 * second)) {
+            h.battery_report = 0;
+            h.battery = -1;
+            h.bond = -1;
+        }
+    }
     void pattern(unsigned side, uint8_t version, uint8_t state, uint64_t now) {
         auto &h = hands[side];
+        if (receiver == Receiver::uart) uart_observation(side, now);
         h.pattern = now;
         // MIX PairState: 0 no info, 1 generating info, 2 checking, 3 has info, 4 failed.
         const auto pair = state >> 4;
@@ -57,7 +67,7 @@ class ControllerManagement {
             h.bond = -1;
         else
             h.bond = pair == 3;
-        if (h.bond == 0) {
+        if (h.bond == 0 || (receiver == Receiver::uart && h.bond < 0)) {
             h.battery = -1;
             h.sample = 0;
         }
@@ -82,6 +92,12 @@ class ControllerManagement {
     int current_bond(const Hand &h, uint64_t now) const {
         const bool live_uart = receiver == Receiver::uart && h.sample && now - h.sample <= 3 * second;
         return h.pattern && (now - h.pattern <= 12 * second || live_uart) ? h.bond : -1;
+    }
+    int current_battery(const Hand &h, uint64_t now) const {
+        if (!h.battery_report) return -1;
+        if (receiver == Receiver::uart)
+            return current_bond(h, now) == 1 ? h.battery : -1;
+        return now - h.battery_report <= 3 * second ? h.battery : -1;
     }
     bool start(unsigned mask, Command op, uint64_t now) {
         if (receiver == Receiver::uart) {
@@ -191,8 +207,7 @@ class ControllerManagement {
         for (unsigned i = 0; i < 2; ++i) {
             const auto &h = hands[i];
             int bond = current_bond(h, now);
-            const auto battery_age = receiver == Receiver::uart ? 12 * second : 3 * second;
-            int level = h.battery_report && now - h.battery_report <= battery_age ? h.battery : -1;
+            int level = current_battery(h, now);
             bool fresh =
                 (h.pattern && now - h.pattern <= 12 * second) || (h.sample && now - h.sample <= 3 * second);
             std::snprintf(hand[i], sizeof(hand[i]),

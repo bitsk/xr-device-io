@@ -223,11 +223,13 @@ int main(int argc,char **argv) try {
                     if(decoded.type==2) {
                         pattern[decoded.hand]=true;
                         management.pattern(decoded.hand,decoded.payload[22],decoded.payload[25],completion);
-                        if(decoded.payload[26]) management.uart_battery(decoded.hand,decoded.payload[26],completion);
+                        if(management.hands[decoded.hand].bond==1 && decoded.payload[26])
+                            management.uart_battery(decoded.hand,decoded.payload[26],completion);
                     }
-                    if(decoded.type==5 && decoded.payload[5]!=5)
+                    if(decoded.type==5 && decoded.payload[5]!=5 && management.current_bond(management.hands[decoded.hand],completion)==1)
                         management.uart_battery(decoded.hand,decoded.payload[5],completion);
                     if(decoded.type==7) {
+                        management.uart_observation(decoded.hand,completion);
                         management.hands[decoded.hand].sample=completion;
                         haptics.saw_controller(decoded.hand,completion);
                     }

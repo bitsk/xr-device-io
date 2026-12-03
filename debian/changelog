@@ -1,3 +1,9 @@
+xr-device-io (0.1.37) unstable; urgency=medium
+
+  * Retain the UART battery report for the lifetime of the observed link.
+
+ -- bits <bigbits@hackx.cc>  Thu, 03 Dec 2026 23:22:12 +0800
+
 xr-device-io (0.1.36) unstable; urgency=medium
 
   * Manage VR700 controllers on the existing authenticated UART transport.
