@@ -1,4 +1,4 @@
-xr-device-io (0.1.33) unstable; urgency=medium
+xr-device-io (0.1.34) unstable; urgency=medium
 
   * Authenticate scoped controller management and observe Nordic battery and bond reports.
 

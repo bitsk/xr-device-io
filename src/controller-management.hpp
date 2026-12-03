@@ -17,7 +17,7 @@ class ControllerManagement {
     enum Command : uint8_t { idle = 0, discover = 5, forget = 10, cancel = 12 };
     static constexpr uint64_t second = 1000000000ULL, window = 45 * second;
     struct Hand {
-        uint64_t pattern{}, sample{}, deadline{}, queued_until{};
+        uint64_t pattern{}, sample{}, deadline{}, queued_until{}, haptic_request{};
         int bond = -1, battery = -1;
         bool started = false;
         Command pending = idle;
@@ -151,13 +151,17 @@ class ControllerManagement {
             ok = start(1, forget, now);
         if (word == "forget:right")
             ok = start(2, forget, now);
-        char hand[2][96], reply[256];
+        char hand[2][160], reply[384];
         for (unsigned i = 0; i < 2; ++i) {
             const auto &h = hands[i];
             int bond = h.pattern && now - h.pattern <= 12 * second ? h.bond : -1;
             int level = h.sample && now - h.sample <= 3 * second ? h.battery : -1;
-            std::snprintf(hand[i], sizeof(hand[i]), "{\"bond\":%d,\"percent\":%d,\"searching\":%s}", bond,
-                          level, h.deadline ? "true" : "false");
+            bool fresh =
+                (h.pattern && now - h.pattern <= 12 * second) || (h.sample && now - h.sample <= 3 * second);
+            std::snprintf(hand[i], sizeof(hand[i]),
+                          "{\"bond\":%d,\"percent\":%d,\"fresh\":%s,\"searching\":%s,\"haptic_ns\":%llu}",
+                          bond, level, fresh ? "true" : "false", h.deadline ? "true" : "false",
+                          static_cast<unsigned long long>(h.haptic_request));
         }
         int bytes = std::snprintf(reply, sizeof(reply), "{\"ok\":%s,\"hands\":[%s,%s]}",
                                   ok ? "true" : "false", hand[0], hand[1]);

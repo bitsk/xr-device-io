@@ -132,7 +132,7 @@ public:
         return selected;
     }
 
-    void sent(unsigned hand, std::uint64_t irq_sequence)
+    std::uint64_t sent(unsigned hand, std::uint64_t irq_sequence)
     {
         const auto &request = pending[hand];
         std::printf("{\"kind\":\"radio_haptic_tx\",\"hand\":%u,\"strength\":%u,"
@@ -140,7 +140,9 @@ public:
                     hand, unsigned(request.strength), unsigned(request.duration_ms),
                     static_cast<unsigned long long>(request.monotonic_ns),
                     static_cast<unsigned long long>(irq_sequence));
+        const auto receipt = request.monotonic_ns;
         pending[hand] = {};
+        return receipt;
     }
 
 private:
@@ -249,7 +251,7 @@ int main(int argc, char **argv) try {
     std::uint8_t version[2]{};
     std::array<a081_controller_timestamp_request, 2> pending{};
     std::array<bool, 2> have{};
-    std::uint64_t next_log=0;
+    std::uint64_t next_log=0, next_management_attempt=0;
     std::uint64_t tx_attempts[2]{}, next_tx_log[2]{};
     // Separate slots retain each first-eight TX across later transmissions.
     std::array<TimestampFollowup, 16> followups{};
@@ -289,8 +291,10 @@ int main(int argc, char **argv) try {
         if (p[2].revents&POLLIN) haptics.receive(haptic_socket.fd, haptic_uid);
         if (!(p[0].revents&POLLIN)) continue;
         a081_nordic_dual_transfer transfer{};std::memset(transfer.tx,0xee,sizeof(transfer.tx));
+        const auto exchange_time=now(CLOCK_MONOTONIC);
+        const int command=exchange_time>=next_management_attempt ? management.pack(transfer.tx) : -1;
         int selected=-1;
-        for(unsigned h=0;h<2;++h) if(have[h] && (selected<0 || pending[h].ctrl_sof_boottime_ns<pending[selected].ctrl_sof_boottime_ns)) selected=h;
+        for(unsigned h=0;h<2;++h) if(command<0 && have[h] && (selected<0 || pending[h].ctrl_sof_boottime_ns<pending[selected].ctrl_sof_boottime_ns)) selected=h;
         if(selected>=0) {
             const auto boot=now(CLOCK_BOOTTIME);
             a081_camera_time_body body{};const auto &q=pending[selected];
@@ -302,7 +306,6 @@ int main(int argc, char **argv) try {
         }
         // Leave timestamp selection and framing untouched. Motor commands use
         // a free SPI exchange with the same FIFO retention rule as stock.
-        const int command = selected < 0 ? management.pack(transfer.tx) : -1;
         const int motor = selected < 0 && command < 0 ? haptics.pack(transfer.tx, now(CLOCK_MONOTONIC)) : -1;
         const int result=ioctl(dev.fd,A081_NORDIC_IOC_DUAL_TRANSFER,&transfer);
         if(result<0) {
@@ -311,9 +314,10 @@ int main(int argc, char **argv) try {
             throw std::runtime_error("Nordic72 transfer");
         }
         const ClockObservation clock{now(CLOCK_BOOTTIME), now(CLOCK_MONOTONIC), now(CLOCK_BOOTTIME)};
+        if (command >= 0) next_management_attempt=exchange_time+10000000ULL;
         if (command >= 0 && (transfer.rx[0]!=0xff || transfer.rx[1]!=0xff)) management.sent(unsigned(command));
         if (motor >= 0 && (transfer.rx[0] != 0xff || transfer.rx[1] != 0xff))
-            haptics.sent(unsigned(motor), transfer.irq_sequence);
+            management.hands[motor].haptic_request = haptics.sent(unsigned(motor), transfer.irq_sequence);
         for (auto &watch : followups) if (watch.remaining) {
             std::printf("{\"kind\":\"radio_timestamp_followup\",\"first_rx_sequence\":%llu,\"origin_hand\":%u,\"origin_attempt\":%llu,\"origin_request_sequence\":%llu,\"origin_irq_sequence\":%llu,\"successor_exchange\":%u,\"timestamp_tx_hand\":%d",
                 static_cast<unsigned long long>(sequence+1), watch.hand,
