@@ -6,6 +6,8 @@
 #include <xr/device/a081_controller_wire.h>
 #undef _Static_assert
 #include <xr/device/a081_camera_timing.hpp>
+#include "controller-management.hpp"
+#include "controller-haptics.hpp"
 #include <linux/gpio.h>
 #include <array>
 #include <cerrno>
@@ -147,10 +149,21 @@ struct Uart {
 int main(int argc,char **argv) try {
     if(argc==2 && !std::strcmp(argv[1],"--print-abi")) {std::puts(A081_CONTROLLER_INPUT_ABI_DESCRIPTOR);return 0;}
     std::string socket_path,device="/dev/ttyHS1",gpiochip;unsigned seconds=30;bool camera_time=false;
+    int management_fd = -1, haptic_fd = -1;
+    uid_t haptic_uid = static_cast<uid_t>(-1);
     for(int i=1;i<argc;++i) {
         const std::string arg=argv[i];
         if(arg=="--socket" && i+1<argc)socket_path=argv[++i];
         else if(arg=="--device" && i+1<argc)device=argv[++i];
+        else if ((arg=="--haptic-fd" || arg=="--management-fd" || arg=="--haptic-uid") && i+1<argc) {
+            const std::string_view value(argv[++i]);
+            unsigned n;
+            const auto parsed = std::from_chars(value.data(), value.data()+value.size(), n);
+            require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && n<=INT32_MAX, "Invalid controller endpoint argument");
+            if (arg=="--haptic-fd") haptic_fd=int(n);
+            else if (arg=="--management-fd") management_fd=int(n);
+            else haptic_uid=uid_t(n);
+        }
         else if(arg=="--gpiochip" && i+1<argc)gpiochip=argv[++i];
         else if(arg=="--baud" && i+1<argc)require(!std::strcmp(argv[++i],"921600"),"Only verified baud 921600 is supported");
         else if(arg=="--seconds" && i+1<argc) {
@@ -171,6 +184,15 @@ int main(int argc,char **argv) try {
     ucred peer{};socklen_t peer_size=sizeof(peer);
     require(sock.fd>=0 && !connect(sock.fd,reinterpret_cast<sockaddr *>(&address),sizeof(address)) &&
         !getsockopt(sock.fd,SOL_SOCKET,SO_PEERCRED,&peer,&peer_size) && peer_size==sizeof(peer) && peer.uid==0,"SDK peer connection");
+    for (int fd : {management_fd, haptic_fd}) {
+        if (fd < 0) continue;
+        int type=0, credentials=0; socklen_t len=sizeof(type);
+        require(haptic_uid!=static_cast<uid_t>(-1) && !getsockopt(fd,SOL_SOCKET,SO_TYPE,&type,&len) &&
+                type==SOCK_DGRAM && !getsockopt(fd,SOL_SOCKET,SO_PASSCRED,&credentials,&len) && credentials,
+                "Expected authenticated controller datagram socket");
+    }
+    ControllerManagement management(ControllerManagement::Receiver::uart);
+    Haptics haptics;
     Uart uart;uart.open_device(device);Power power;power.start(gpiochip);
     // QiyiController::initialize -> SerialPortIO::Write(pattern=0x15,time=0).
     // The original wrapper selects hand0; AddHandle selects UART mode1.
@@ -185,8 +207,8 @@ int main(int argc,char **argv) try {
     auto next_heartbeat=now()+100000000ULL,next_log=now()+1000000000ULL;
     const auto deadline=now()+u64(seconds)*1000000000ULL;
     while(!stopped && (!seconds || now()<deadline)) {
-        pollfd p[2]{{uart.dev.fd,POLLIN,0},{sock.fd,POLLIN,0}};
-        const int rc=poll(p,2,5);if(rc<0 && errno==EINTR)continue;require(rc>=0,"UART poll");
+        pollfd p[]{{uart.dev.fd,POLLIN,0},{sock.fd,POLLIN,0},{management_fd,POLLIN,0},{haptic_fd,POLLIN,0}};
+        const int rc=poll(p,4,5);if(rc<0 && errno==EINTR)continue;require(rc>=0,"UART poll");
         for(const auto &fd:p)require(!(fd.revents&(POLLHUP|POLLERR|POLLNVAL)),"UART/helper disconnected");
         if(p[0].revents&POLLIN) {
             const auto size=read(uart.dev.fd,buffer.data()+used,buffer.size()-used);
@@ -198,7 +220,17 @@ int main(int argc,char **argv) try {
                     const auto result=a081_controller_decode_wire(buffer.data()+consumed,&decoded);
                     if(result!=A081_WIRE_OK) {++consumed;++bad;continue;}
                     ++valid;++types[decoded.hand][decoded.type];
-                    if(decoded.type==2)pattern[decoded.hand]=true;
+                    if(decoded.type==2) {
+                        pattern[decoded.hand]=true;
+                        management.pattern(decoded.hand,decoded.payload[22],decoded.payload[25],completion);
+                        if(decoded.payload[26]) management.uart_battery(decoded.hand,decoded.payload[26],completion);
+                    }
+                    if(decoded.type==5 && decoded.payload[5]!=5)
+                        management.uart_battery(decoded.hand,decoded.payload[5],completion);
+                    if(decoded.type==7) {
+                        management.hands[decoded.hand].sample=completion;
+                        haptics.saw_controller(decoded.hand,completion);
+                    }
                     if(decoded.type==2 || decoded.type==7) {
                         a081_controller_radio_input frame{};
                         frame.header={A081_CONTROLLER_INPUT_MAGIC,A081_CONTROLLER_INPUT_VERSION,sizeof(frame),A081_CONTROLLER_INPUT_RADIO,++sequence,now()};
@@ -245,6 +277,30 @@ int main(int argc,char **argv) try {
             const uint8_t right[]={0xa5,8,0xd2,0,0,0,0,0xda};
             uart.write_frame(left,sizeof(left));uart.write_frame(right,sizeof(right));heartbeats+=2;
             next_heartbeat=now()+100000000ULL;
+        }
+        const auto stamp=now();
+        management.tick(stamp);
+        if(p[2].revents&POLLIN) {
+            management.receive(management_fd,haptic_uid,stamp);
+            for(uint8_t side=0;side<2;++side) {
+                auto &pulse=management.hands[side].pulse_to_queue;
+                if(pulse) {
+                    haptics.queue({pulse,A081_HAPTIC_MAGIC,20,side,5});
+                    pulse=0;
+                }
+            }
+        }
+        if(p[3].revents&POLLIN) haptics.receive(haptic_fd,haptic_uid);
+        uint8_t tx[9]{};
+        const int command=management.pack(tx);
+        if(command>=0) {
+            uart.write_frame(tx,sizeof(tx));
+            management.sent(unsigned(command));
+        }
+        const int motor=haptics.pack(tx,stamp,0xe2);
+        if(motor>=0) {
+            uart.write_frame(tx,sizeof(tx));
+            management.hands[motor].haptic_request=haptics.sent(unsigned(motor),0);
         }
         if(now()>=next_log) {
             std::printf("{\"kind\":\"controller_uart_status\",\"rx_bytes\":%llu,\"frames\":%llu,\"resync_bytes\":%llu,\"dropped\":%llu,\"heartbeat_tx\":%llu,\"timestamp_tx\":%llu,\"timestamp_rejected\":%llu,\"pattern\":[%llu,%llu],\"imu\":[%llu,%llu]}\n",

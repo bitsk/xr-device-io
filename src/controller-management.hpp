@@ -14,10 +14,13 @@
 // Only the radio owner advances these states, once per real Nordic exchange.
 class ControllerManagement {
   public:
+    enum class Receiver { nordic, uart };
+    explicit ControllerManagement(Receiver kind = Receiver::nordic) : receiver(kind) {}
+    const Receiver receiver;
     enum Command : uint8_t { idle = 0, discover = 5, forget = 10, cancel = 12 };
     static constexpr uint64_t second = 1000000000ULL, window = 45 * second;
     struct Hand {
-        uint64_t pattern{}, sample{}, deadline{}, queued_until{}, haptic_request{}, pulse_to_queue{};
+        uint64_t pattern{}, sample{}, battery_report{}, deadline{}, queued_until{}, haptic_request{}, pulse_to_queue{};
         int bond = -1, battery = -1;
         bool started = false;
         Command pending = idle;
@@ -27,7 +30,7 @@ class ControllerManagement {
     void stop(unsigned side, uint64_t now) {
         auto &h = hands[side];
         h.deadline = 0;
-        h.pending = h.started ? cancel : idle;
+        h.pending = h.started && receiver == Receiver::nordic ? cancel : idle;
         h.queued_until = now + 2 * second;
         h.started = false;
     }
@@ -48,7 +51,9 @@ class ControllerManagement {
         h.pattern = now;
         // MIX PairState: 0 no info, 1 generating info, 2 checking, 3 has info, 4 failed.
         const auto pair = state >> 4;
-        if (version < 25 || pair > 4 || pair == 2)
+        if (receiver == Receiver::uart)
+            h.bond = (state == 3 || state == 4) ? 1 : -1;
+        else if (version < 25 || pair > 4 || pair == 2)
             h.bond = -1;
         else
             h.bond = pair == 3;
@@ -64,12 +69,38 @@ class ControllerManagement {
                 stop(1 - side, now);
         }
     }
+    void uart_battery(unsigned side, uint8_t raw, uint64_t now) {
+        // PatternID and SyncWithIMU carry the OEM 0..255 battery callback.
+        hands[side].battery = raw * 100 / 255;
+        hands[side].battery_report = now;
+    }
     void sample(unsigned side, uint8_t nibble, uint64_t now) {
         constexpr int percent[] = {5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
         hands[side].battery = nibble >= 2 && nibble <= 12 ? percent[nibble - 2] : -1;
-        hands[side].sample = now;
+        hands[side].sample = hands[side].battery_report = now;
+    }
+    int current_bond(const Hand &h, uint64_t now) const {
+        const bool live_uart = receiver == Receiver::uart && h.sample && now - h.sample <= 3 * second;
+        return h.pattern && (now - h.pattern <= 12 * second || live_uart) ? h.bond : -1;
     }
     bool start(unsigned mask, Command op, uint64_t now) {
+        if (receiver == Receiver::uart) {
+            // Stock startPair addresses the shared receiver (hand 0, command 5).
+            // Old firmware does not report an empty bond or implement CLEARPAIRING.
+            if (mask != 3 || op != discover || hands[0].deadline || hands[1].deadline)
+                return false;
+            unsigned missing = 0;
+            for (unsigned i = 0; i < hands.size(); ++i) {
+                auto &h = hands[i];
+                if (current_bond(h, now) != 1)
+                    missing |= 1u << i;
+            }
+            if (!missing) return false;
+            for (unsigned i = 0; i < hands.size(); ++i)
+                if (missing & (1u << i)) hands[i].deadline = now + window;
+            hands[0].pending = discover;
+            return true;
+        }
         if (!mask || mask > 3 || (op == forget && mask == 3))
             return false;
         for (unsigned i = 0; i < 2; ++i)
@@ -156,16 +187,18 @@ class ControllerManagement {
             ok = h.sample && now - h.sample <= 3 * second;
             if (ok) h.pulse_to_queue = stamp;
         }
-        char hand[2][160], reply[384];
+        char hand[2][200], reply[448];
         for (unsigned i = 0; i < 2; ++i) {
             const auto &h = hands[i];
-            int bond = h.pattern && now - h.pattern <= 12 * second ? h.bond : -1;
-            int level = h.sample && now - h.sample <= 3 * second ? h.battery : -1;
+            int bond = current_bond(h, now);
+            const auto battery_age = receiver == Receiver::uart ? 12 * second : 3 * second;
+            int level = h.battery_report && now - h.battery_report <= battery_age ? h.battery : -1;
             bool fresh =
                 (h.pattern && now - h.pattern <= 12 * second) || (h.sample && now - h.sample <= 3 * second);
             std::snprintf(hand[i], sizeof(hand[i]),
-                          "{\"bond\":%d,\"percent\":%d,\"fresh\":%s,\"searching\":%s,\"haptic_ns\":%llu}",
+                          "{\"bond\":%d,\"percent\":%d,\"fresh\":%s,\"searching\":%s,\"shared_pair\":%s,\"haptic_ns\":%llu}",
                           bond, level, fresh ? "true" : "false", h.deadline ? "true" : "false",
+                          receiver == Receiver::uart ? "true" : "false",
                           static_cast<unsigned long long>(h.haptic_request));
         }
         int bytes = std::snprintf(reply, sizeof(reply), "{\"ok\":%s,\"hands\":[%s,%s]}",

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Single real Nordic transport owner: forward raw packets to the SDK helper,
 // optionally return timestamps of actual camera frames. Only named controller management commands may share the transport.
-#include <xr/device/a081_controller_haptics.h>
+#include "controller-haptics.hpp"
 #include <xr/device/a081_controller_input_wire.h>
 #include <xr/device/a081_radio_clock_reference.h>
 #define _Static_assert static_assert
@@ -68,98 +68,6 @@ struct TimestampFollowup {
     unsigned hand{}, remaining{};
     std::uint64_t attempt{}, request_sequence{}, irq_sequence{};
 };
-class Haptics
-{
-public:
-    void receive(int fd, uid_t uid)
-    {
-        for (unsigned i = 0; i < 8; ++i) {
-            a081_haptic_request request{};
-            iovec data{&request, sizeof(request)};
-            alignas(cmsghdr) char credentials[CMSG_SPACE(sizeof(ucred))]{};
-            msghdr message{};
-            message.msg_iov = &data;
-            message.msg_iovlen = 1;
-            message.msg_control = credentials;
-            message.msg_controllen = sizeof(credentials);
-            const auto received = recvmsg(fd, &message, MSG_DONTWAIT | MSG_TRUNC);
-            if (received < 0) return;
-
-            const auto *header = CMSG_FIRSTHDR(&message);
-            ucred peer{};
-            if (!header || header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_CREDENTIALS ||
-                header->cmsg_len != CMSG_LEN(sizeof(peer)) || (message.msg_flags & MSG_CTRUNC))
-                continue;
-            std::memcpy(&peer, CMSG_DATA(header), sizeof(peer));
-            const auto stamp = now(CLOCK_MONOTONIC);
-            if (peer.uid != uid || received != sizeof(request) || request.magic != A081_HAPTIC_MAGIC ||
-                request.hand > 1 || request.strength > A081_HAPTIC_MAX_STRENGTH || !fresh(request, stamp) ||
-                (request.strength ? request.duration_ms < A081_HAPTIC_MIN_MS ||
-                     request.duration_ms > A081_HAPTIC_MAX_MS : request.duration_ms != 0))
-                continue;
-            queue(request);
-        }
-    }
-
-    void queue(const a081_haptic_request &request)
-    {
-        auto &queued = pending[request.hand];
-        if (request.monotonic_ns >= queued.monotonic_ns) queued = request;
-    }
-
-    void saw_controller(unsigned hand, std::uint64_t stamp) { last_controller[hand] = stamp; }
-
-    int pack(std::uint8_t *tx, std::uint64_t stamp)
-    {
-        int selected = -1;
-        for (unsigned hand = 0; hand < 2; ++hand) {
-            auto &request = pending[hand];
-            if (!fresh(request, stamp) || !last_controller[hand] ||
-                stamp - last_controller[hand] >= A081_HAPTIC_MAX_AGE_NS) {
-                request = {};
-                continue;
-            }
-            if (selected < 0 || request.monotonic_ns < pending[selected].monotonic_ns)
-                selected = int(hand);
-        }
-        if (selected < 0) return -1;
-
-        const auto &request = pending[selected];
-        // Motor frame on the current dual-slot firmware. Destination IDs are 1/2.
-        // The right destination matches the previously wearer-verified 0x62 frame.
-        const std::uint8_t body[] = {0xa5, 9, std::uint8_t(0x61 + selected),
-            std::uint8_t((request.strength << 4) | (request.duration_ms >> 8)),
-            std::uint8_t(request.duration_ms), 0, 0, 0x0f};
-        std::memcpy(tx, body, sizeof(body));
-        std::uint8_t checksum = 0;
-        for (unsigned i = 1; i < sizeof(body); ++i) checksum += body[i];
-        tx[sizeof(body)] = checksum;
-        return selected;
-    }
-
-    std::uint64_t sent(unsigned hand, std::uint64_t irq_sequence)
-    {
-        const auto &request = pending[hand];
-        std::printf("{\"kind\":\"radio_haptic_tx\",\"hand\":%u,\"strength\":%u,"
-                    "\"duration_ms\":%u,\"request_ns\":%llu,\"irq_sequence\":%llu}\n",
-                    hand, unsigned(request.strength), unsigned(request.duration_ms),
-                    static_cast<unsigned long long>(request.monotonic_ns),
-                    static_cast<unsigned long long>(irq_sequence));
-        const auto receipt = request.monotonic_ns;
-        pending[hand] = {};
-        return receipt;
-    }
-
-private:
-    static bool fresh(const a081_haptic_request &request, std::uint64_t stamp)
-    {
-        return request.monotonic_ns && stamp >= request.monotonic_ns &&
-            stamp - request.monotonic_ns < A081_HAPTIC_MAX_AGE_NS;
-    }
-    std::array<a081_haptic_request, 2> pending{};
-    std::array<std::uint64_t, 2> last_controller{};
-};
-
 void set_radio_scheduling()
 {
     // Stock SerialPortLoop requests nice -11 and FIFO44 through the JNI

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../src/controller-management.hpp"
+#include "../src/controller-haptics.hpp"
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -55,6 +56,33 @@ int main() {
         early.pattern(1, 32, 0x33, early.second + 1);
         assert(early.hands[0].pending == early.cancel && early.hands[1].pending == early.idle);
         assert(!early.hands[0].deadline && !early.hands[1].deadline);
+    }
+    {
+        using M = ControllerManagement;
+        M uart(M::Receiver::uart);
+        const auto t = M::second;
+        uart.pattern(0, 19, 3, t);
+        uart.pattern(1, 19, 1, t);
+        assert(uart.hands[0].bond == 1 && uart.hands[1].bond == -1);
+        assert(!uart.start(1, M::forget, t) && !uart.start(2, M::discover, t));
+        assert(uart.start(3, M::discover, t));
+        uint8_t frame[9]{};
+        assert(uart.pack(frame) == 0 && frame[2] == 0x61 && frame[7] == 5);
+        uart.sent(0);
+        assert(!uart.hands[0].deadline && uart.hands[1].deadline);
+        uart.tick(t + M::window);
+        assert(!uart.hands[1].deadline && uart.pack(frame) == -1);
+        uart.uart_battery(0, 204, t);
+        assert(uart.hands[0].battery == 80);
+        uart.pattern(1, 19, 4, t + M::window);
+        uart.pattern(0, 19, 3, t + M::window);
+        assert(!uart.start(3, M::discover, t + M::window));
+        Haptics motor;
+        motor.saw_controller(1, t);
+        motor.queue({t, A081_HAPTIC_MAGIC, 20, 1, 5});
+        assert(motor.pack(frame, t, 0xe2) == 1);
+        assert(frame[2] == 0xe2 && frame[3] == 0x50 && frame[4] == 20 && frame[8] == 0x5e);
+        assert(motor.pack(frame, t) == 1 && frame[2] == 0x62);
     }
     ControllerManagement radio;
     constexpr auto now = radio.second;
