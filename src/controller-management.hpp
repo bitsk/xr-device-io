@@ -17,7 +17,7 @@ class ControllerManagement {
     enum Command : uint8_t { idle = 0, discover = 5, forget = 10, cancel = 12 };
     static constexpr uint64_t second = 1000000000ULL, window = 45 * second;
     struct Hand {
-        uint64_t pattern{}, sample{}, deadline{}, queued_until{}, haptic_request{};
+        uint64_t pattern{}, sample{}, deadline{}, queued_until{}, haptic_request{}, pulse_to_queue{};
         int bond = -1, battery = -1;
         bool started = false;
         Command pending = idle;
@@ -151,6 +151,11 @@ class ControllerManagement {
             ok = start(1, forget, now);
         if (word == "forget:right")
             ok = start(2, forget, now);
+        if (word == "vibrate:left" || word == "vibrate:right") {
+            auto &h = hands[word == "vibrate:right"];
+            ok = h.sample && now - h.sample <= 3 * second;
+            if (ok) h.pulse_to_queue = stamp;
+        }
         char hand[2][160], reply[384];
         for (unsigned i = 0; i < 2; ++i) {
             const auto &h = hands[i];

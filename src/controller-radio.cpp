@@ -97,9 +97,14 @@ public:
                 (request.strength ? request.duration_ms < A081_HAPTIC_MIN_MS ||
                      request.duration_ms > A081_HAPTIC_MAX_MS : request.duration_ms != 0))
                 continue;
-            auto &queued = pending[request.hand];
-            if (request.monotonic_ns >= queued.monotonic_ns) queued = request;
+            queue(request);
         }
+    }
+
+    void queue(const a081_haptic_request &request)
+    {
+        auto &queued = pending[request.hand];
+        if (request.monotonic_ns >= queued.monotonic_ns) queued = request;
     }
 
     void saw_controller(unsigned hand, std::uint64_t stamp) { last_controller[hand] = stamp; }
@@ -287,7 +292,16 @@ int main(int argc, char **argv) try {
                 pending[request.hand]=request;have[request.hand]=true;
             }
         }
-        if (p[3].revents&POLLIN) management.receive(management_fd,haptic_uid,now(CLOCK_MONOTONIC));
+        if (p[3].revents & POLLIN) {
+            management.receive(management_fd, haptic_uid, now(CLOCK_MONOTONIC));
+            for (uint8_t hand = 0; hand < management.hands.size(); ++hand) {
+                auto &stamp = management.hands[hand].pulse_to_queue;
+                if (stamp) {
+                    haptics.queue({stamp, A081_HAPTIC_MAGIC, 20, hand, 5});
+                    stamp = 0;
+                }
+            }
+        }
         if (p[2].revents&POLLIN) haptics.receive(haptic_socket.fd, haptic_uid);
         if (!(p[0].revents&POLLIN)) continue;
         a081_nordic_dual_transfer transfer{};std::memset(transfer.tx,0xee,sizeof(transfer.tx));

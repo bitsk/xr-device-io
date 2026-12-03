@@ -14,7 +14,7 @@
 namespace xr_device {
 /* Send to the radio broker owned by the active session. The radio authenticates
  * SCM_CREDENTIALS and independently enforces hand freshness and pulse limits. */
-inline bool haptic_pulse(const std::string &endpoint, unsigned hand, float amplitude, int64_t duration_ns, uint64_t *submitted_ns = nullptr)
+inline bool haptic_pulse(const std::string &endpoint, unsigned hand, float amplitude, int64_t duration_ns)
 {
     sockaddr_un address{};
     struct stat info{};
@@ -33,7 +33,6 @@ inline bool haptic_pulse(const std::string &endpoint, unsigned hand, float ampli
                                      A081_HAPTIC_MAGIC, uint16_t(duration), uint8_t(hand), uint8_t(strength)};
     const bool sent = timed && sendto(fd, &request, sizeof(request), MSG_DONTWAIT | MSG_NOSIGNAL,
                                      reinterpret_cast<sockaddr *>(&address), sizeof(address)) == sizeof(request);
-    if (sent && submitted_ns) *submitted_ns = request.monotonic_ns;
     close(fd);
     return sent;
 }
