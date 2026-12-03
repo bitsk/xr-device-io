@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Single real Nordic transport owner: forward raw packets to the SDK helper,
-// optionally return timestamps of actual camera frames. Never pairs or flashes.
+// optionally return timestamps of actual camera frames. Only named controller management commands may share the transport.
 #include <xr/device/a081_controller_haptics.h>
 #include <xr/device/a081_controller_input_wire.h>
 #include <xr/device/a081_radio_clock_reference.h>
@@ -29,6 +29,8 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+
+#include "controller-management.hpp"
 
 namespace {
 volatile sig_atomic_t stopped;
@@ -182,7 +184,7 @@ int main(int argc, char **argv) try {
         std::puts(A081_CONTROLLER_INPUT_ABI_DESCRIPTOR); return 0;
     }
     std::string socket_path; unsigned seconds = 30; bool camera_time = false;
-    int haptic_fd = -1;
+    int haptic_fd = -1, management_fd = -1;
     uid_t haptic_uid = static_cast<uid_t>(-1);
     for (int i = 1; i < argc; ++i) {
         const std::string arg(argv[i]);
@@ -191,7 +193,7 @@ int main(int argc, char **argv) try {
             char *end = nullptr; errno = 0; auto n = std::strtoul(argv[++i], &end, 10);
             if (errno || !*argv[i] || *end || n > 3600) throw std::runtime_error("seconds must be0(continuous)..3600");
             seconds = n;
-        } else if ((arg == "--haptic-fd" || arg == "--haptic-uid") && i+1 < argc) {
+        } else if ((arg == "--haptic-fd" || arg == "--haptic-uid" || arg == "--management-fd") && i+1 < argc) {
             char *end = nullptr;
             errno = 0;
             const char *value = argv[++i];
@@ -199,6 +201,7 @@ int main(int argc, char **argv) try {
             if (errno || !*value || *end || n > INT32_MAX)
                 throw std::runtime_error("Invalid inherited haptic endpoint argument");
             if (arg == "--haptic-fd") haptic_fd = int(n);
+            else if (arg == "--management-fd") management_fd = int(n);
             else haptic_uid = uid_t(n);
         } else if (arg == "--camera-time") camera_time = true;
         else throw std::runtime_error("Usage: controller-radio --socket PATH [--seconds0..3600] [--camera-time]");
@@ -232,6 +235,12 @@ int main(int argc, char **argv) try {
             throw std::runtime_error("Expected inherited haptic datagram socket with credentials");
         haptic_socket.fd = haptic_fd;
     }
+    ControllerManagement management;
+    if(management_fd>=0) {
+        int passcred=0; socklen_t len=sizeof(passcred);
+        if(haptic_uid==static_cast<uid_t>(-1) || getsockopt(management_fd,SOL_SOCKET,SO_PASSCRED,&passcred,&len) || !passcred)
+            throw std::runtime_error("Controller management requires authenticated datagrams");
+    }
     Haptics haptics;
     setvbuf(stdout, nullptr, _IOLBF, 0); signal(SIGINT, stop); signal(SIGTERM, stop);
     set_radio_scheduling();
@@ -245,10 +254,11 @@ int main(int argc, char **argv) try {
     // Separate slots retain each first-eight TX across later transmissions.
     std::array<TimestampFollowup, 16> followups{};
     const auto deadline = now(CLOCK_MONOTONIC) + std::uint64_t(seconds) * 1000000000ULL;
-    std::puts(camera_time ? "{\"kind\":\"radio_scope\",\"timestamp_tx\":true,\"tail_policy\":\"EE_padding_adapter_choice_not_stock_stack_copy\",\"pairing_modified\":false,\"firmware_written\":false}" : "{\"kind\":\"radio_scope\",\"timestamp_tx\":false}");
+    std::puts(camera_time ? "{\"kind\":\"radio_scope\",\"timestamp_tx\":true,\"tail_policy\":\"EE_padding_adapter_choice_not_stock_stack_copy\",\"firmware_written\":false}" : "{\"kind\":\"radio_scope\",\"timestamp_tx\":false}");
     while (!stopped && (!seconds || now(CLOCK_MONOTONIC) < deadline)) {
-        pollfd p[3]{{dev.fd,POLLIN,0},{sock.fd,POLLIN,0},{haptic_socket.fd,POLLIN,0}};
-        int r = poll(p,3,50); if (r < 0 && errno == EINTR) continue;
+        management.tick(now(CLOCK_MONOTONIC));
+        pollfd p[4]{{dev.fd,POLLIN,0},{sock.fd,POLLIN,0},{haptic_socket.fd,POLLIN,0},{management_fd,POLLIN,0}};
+        int r = poll(p,4,50); if (r < 0 && errno == EINTR) continue;
         if (r < 0) throw std::runtime_error("poll");
         for (const auto &x : p) if (x.revents & (POLLERR|POLLHUP|POLLNVAL)) throw std::runtime_error("Radio/helper disconnected");
         if (p[1].revents & POLLIN) {
@@ -275,6 +285,7 @@ int main(int argc, char **argv) try {
                 pending[request.hand]=request;have[request.hand]=true;
             }
         }
+        if (p[3].revents&POLLIN) management.receive(management_fd,haptic_uid,now(CLOCK_MONOTONIC));
         if (p[2].revents&POLLIN) haptics.receive(haptic_socket.fd, haptic_uid);
         if (!(p[0].revents&POLLIN)) continue;
         a081_nordic_dual_transfer transfer{};std::memset(transfer.tx,0xee,sizeof(transfer.tx));
@@ -291,7 +302,8 @@ int main(int argc, char **argv) try {
         }
         // Leave timestamp selection and framing untouched. Motor commands use
         // a free SPI exchange with the same FIFO retention rule as stock.
-        const int motor = selected < 0 ? haptics.pack(transfer.tx, now(CLOCK_MONOTONIC)) : -1;
+        const int command = selected < 0 ? management.pack(transfer.tx) : -1;
+        const int motor = selected < 0 && command < 0 ? haptics.pack(transfer.tx, now(CLOCK_MONOTONIC)) : -1;
         const int result=ioctl(dev.fd,A081_NORDIC_IOC_DUAL_TRANSFER,&transfer);
         if(result<0) {
             if(errno==EAGAIN||errno==EINTR)continue;
@@ -299,6 +311,7 @@ int main(int argc, char **argv) try {
             throw std::runtime_error("Nordic72 transfer");
         }
         const ClockObservation clock{now(CLOCK_BOOTTIME), now(CLOCK_MONOTONIC), now(CLOCK_BOOTTIME)};
+        if (command >= 0 && (transfer.rx[0]!=0xff || transfer.rx[1]!=0xff)) management.sent(unsigned(command));
         if (motor >= 0 && (transfer.rx[0] != 0xff || transfer.rx[1] != 0xff))
             haptics.sent(unsigned(motor), transfer.irq_sequence);
         for (auto &watch : followups) if (watch.remaining) {
@@ -352,6 +365,7 @@ int main(int argc, char **argv) try {
                 log_exchange(transfer,clock);
             }
             if(type==2){
+                management.pattern(hand,data[22],data[25],clock.monotonic);
                 if(!version_time[hand] || version[hand]!=data[22]) {
                     std::printf("{\"kind\":\"radio_pattern_version\",\"sequence\":%llu,\"hand\":%u,\"version\":%u,\"previous_version\":%u,\"first_version\":%s,\"rx_offset\":%u",
                         static_cast<unsigned long long>(sequence+1),hand,unsigned(data[22]),unsigned(version[hand]),version_time[hand]?"false":"true",offset);
@@ -360,6 +374,7 @@ int main(int argc, char **argv) try {
                 version[hand]=data[22];version_time[hand]=now(CLOCK_MONOTONIC);
             }
             if(type==7){
+                management.sample(hand,data[1]>>4,clock.monotonic);
                 haptics.saw_controller(hand, clock.monotonic);
                 ++type7[hand];std::uint64_t clock=0;for(unsigned i=0;i<4;++i)clock|=std::uint64_t(data[3+i])<<(8*i);clock|=std::uint64_t(data[29])<<32|std::uint64_t(data[30])<<40;std::uint64_t ns=0;
                 if(version_time[hand] && a081_radio_scale_type7_time(clock,version[hand],&ns) && a081_radio_stock_time_window(ns,now(CLOCK_BOOTTIME),nullptr))++fresh[hand];}
